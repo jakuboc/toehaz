@@ -1,36 +1,41 @@
 {smcl}
-{* *! version 0.3.0 02dec2026}{...}
+{* *! version 0.4.0 03dec2026}{...}
 {title:toehaz}
 
 {pstd}
-Bivariate timing-of-events model with piecewise-exponential hazards and
+Multivariate timing-of-events model with piecewise-exponential hazards and
 discrete correlated frailty. Estimation uses {help mlad} with a JAX
 log likelihood, automatic gradient, and automatic Hessian.
 
 {title:Syntax}
 
 {p 8 12 2}
-{cmd:toehaz} {it:time1 time2} {ifin}{cmd:,}
-{cmd:failures(}{it:d1 d2}{cmd:)}
+{cmd:toehaz} {it:time1 time2 [time3 ... timeK]} {ifin}{cmd:,}
+{cmd:failures(}{it:d1 d2 [d3 ... dK]}{cmd:)}
 [{cmd:id(}{it:idvar}{cmd:)}
-{cmd:x1(}{it:fvvarlist}{cmd:)} {cmd:x2(}{it:fvvarlist}{cmd:)}
-{cmd:duration1(}{it:numlist}{cmd:)} {cmd:duration2(}{it:numlist}{cmd:)}
-{cmd:durint1(}{it:fvvarlist}{cmd:)} {cmd:durint2(}{it:fvvarlist}{cmd:)}
+{cmd:x}{it:j}{cmd:(}{it:fvvarlist}{cmd:)}
+{cmd:duration}{it:j}{cmd:(}{it:numlist}{cmd:)}
+{cmd:durint}{it:j}{cmd:(}{it:fvvarlist}{cmd:)}
+{cmd:shift}{it:j}{cmd:(}{it:triggers}{cmd:)}
+{cmd:shiftcuts}{it:j}{cmd:(}{it:numlist}{cmd:)}
+{cmd:shiftstops}{it:j}{cmd:(}{it:stops}{cmd:)} {cmd:closed}{it:j}
 {cmd:origin(}{it:datevar}{cmd:)} {cmd:calendar(}{it:unit}{cmd:)}
-{cmd:shift1(}{it:triggers}{cmd:)} {cmd:shift2(}{it:triggers}{cmd:)}
-{cmd:shiftcuts1(}{it:numlist}{cmd:)} {cmd:shiftcuts2(}{it:numlist}{cmd:)}
-{cmd:shiftstops1(}{it:stops}{cmd:)} {cmd:shiftstops2(}{it:stops}{cmd:)}
-{cmd:ties(}{it:order}{cmd:)} {cmd:closed1} {cmd:closed2}
-{cmd:frailty(}{it:model}{cmd:)} {cmd:vce(}{it:vcetype}{cmd:)}
-{cmd:starts(}{it:#}{cmd:)} {cmd:from(}{it:matrix}{cmd:)}
-{cmd:constraints(}{it:numlist}{cmd:)} {cmd:iterate(}{it:#}{cmd:)}
-{cmd:trace} {cmd:nolog} {cmd:level(}{it:#}{cmd:)}]
+{cmd:ties(}{it:order}{cmd:)} {cmd:frailty(}{it:model}{cmd:)}
+{cmd:vce(}{it:vcetype}{cmd:)} {cmd:starts(}{it:#}{cmd:)}
+{cmd:from(}{it:matrix}{cmd:)} {cmd:constraints(}{it:numlist}{cmd:)}
+{cmd:iterate(}{it:#}{cmd:)} {cmd:trace} {cmd:nolog} {cmd:level(}{it:#}{cmd:)}]
+
+{pstd}
+List two to five elapsed-time variables. Their positions number the hazards.
+For each hazard {it:j}, use its number in the option name, for example
+{cmd:x3(i.group)} or {cmd:duration3(30 90)}. Supply one failure indicator per
+time variable in the same order. No equation-count option is required.
 
 {title:Data and risk sets}
 
 {pstd}
 Supply one row per subject. Each time is elapsed time from a common origin
-to that process's first event or right censoring. Both processes start at
+to that process's first event or right censoring. All processes start at
 risk at time zero. Failures are coded 1 and censoring 0. {cmd:id()} checks
 uniqueness in the estimation sample. Missing times, failure indicators,
 covariates, calendar origins, or specified IDs exclude the entire subject.
@@ -41,7 +46,11 @@ relevant follow-up. Supply complete external histories for that interpretation.
 When hazard 1 depends on event 2, monitoring of event 2 must cover hazard 1's
 risk interval. By default, if event 2 is censored earlier, hazard 1 also
 stops there and a later hazard-1 failure becomes censored. The same rule
-applies in reverse. The command reports how many histories it shortens.
+applies to each link in any direction. With several modeled triggers,
+follow-up ends at the earliest loss of monitoring of an open trigger
+source. Each subject is counted once per shortened hazard. An observed
+source event can still affect another hazard when the source's own
+likelihood contribution was shortened by loss of a different history.
 
 {pstd}
 {cmd:closed2} specifies that a subject censored for event 2 can never
@@ -49,7 +58,7 @@ subsequently experience the eligible trigger. It keeps hazard 1 under
 observation. For example, an account can accept a trial invitation only
 during its first 14 days. If invitation status is observed for the full
 window, an account that declines or lets the invitation expire can still
-be followed for event 1. {cmd:closed1} is the counterpart.
+be followed for event 1. {cmd:closed}{it:j} applies this rule to event {it:j} as a source for any other hazard.
 If some accounts leave the study earlier, account for those observation
 limits in the supplied follow-up times. When
 a terminal event ends another process's risk period, encode that end in the
@@ -90,10 +99,13 @@ Examples of coefficient names are {cmd:[cal2020_1]_cons} and
 
 {phang}
 {cmd:shift1()} and {cmd:shift2()} list the triggers entering the indicated
-hazard. {cmd:other} uses the other modeled process's observed failure.
+hazard. Use {cmd:@1}, {cmd:@2}, and so on for a modeled process's
+observed failure. For example {cmd:shift3(@1 @2)} gives events 1 and 2
+separate effects on hazard 3. In a two-hazard model, {cmd:other} names
+the other process. A hazard cannot use its own event as a trigger.
 An external numeric variable gives elapsed time to a separately observed
-trigger. Use {cmd:none} to turn off all shifts for that hazard. The default
-in each equation is {cmd:other}. Negative external times represent triggers
+trigger. Use {cmd:none} to turn off all shifts for that hazard. With two hazards the default is {cmd:other} in both equations.
+With three or more hazards the default is {cmd:none} in every equation. Negative external times represent triggers
 before the common origin. A trigger at time zero is already active there.
 
 {phang}
@@ -128,10 +140,19 @@ multiply. For example, {cmd:shift1(other training_day) shiftstops1(report_end .)
 limits the report effect and leaves the training effect open-ended.
 
 {phang}
-{cmd:ties(first)} orders event 1 before event 2 on every tied failure date.
+For a common order, {cmd:ties(2 1 3)} puts event 2 first, event 1
+second, and event 3 last when they share a time. List every event number
+once. For subject-specific orders, {cmd:ties(rank1 rank2 rank3)} supplies
+one numeric rank variable per hazard. At a tie that can change a failure's
+rate, the receiver and its tied sources need distinct ranks in 1 through K
+for each linked pair, with the smaller rank occurring earlier. Ranks on
+unlinked pairs or untied observations need not be supplied.
+
+{phang}
+With two hazards, {cmd:ties(first)} orders event 1 before event 2 on every tied failure date.
 {cmd:ties(second)} gives event 2 priority. {cmd:ties(order_var)} uses 1 or 2
 on each tied subject's row. An explicit order is required when both events
-are observed at the same time and either equation includes {cmd:other}.
+are observed at the same time and either equation uses the other as a modeled trigger.
 Only the later event can respond to the earlier one at that instant. No
 exposure elapses between them. External triggers and duration/lag cutpoints
 use the new band's rate at exact equality. The likelihood uses the supplied
@@ -146,24 +167,36 @@ calendar, trigger and duration-interaction values can reuse the time-varying
 part of the hazard at each evaluation. The baseline predictor still uses
 each subject's full covariates. With {cmd:frailty(none)}, JAX differentiates
 each hazard separately to form the Hessian. Robust and clustered inference
-use the scores from both hazards together.
+use the joint subject scores.
 
 {pstd}
-{cmd:frailty(joint)} is the default. Conditional log hazard j consists
-of the covariate index, duration and attained-calendar effects, post-trigger
-effects, and the subject's latent intercept. The latent multipliers are
-(1,1), (exp(u),1), (1,exp(v)), and (exp(u),exp(v)). The three logits p00,
-p10, and p01 use cell 11 as their reference. The likelihood sums the four
-class-specific joint densities using their class probabilities, once
-per subject. Right-censored processes contribute their survival terms.
+{cmd:frailty(joint)} is the default. Each hazard has two possible latent
+log-rate shifts, zero and an estimated value {it:u_j}. A subject draws
+one joint type for the entire history. Conditional on that type, each
+hazard contributes an event-density or right-censoring term over its
+own risk period. The likelihood averages the resulting joint densities
+over the type probabilities once per subject.
 
 {pstd}
-{cmd:frailty(independent)} factors the cell probabilities into two independent
-Bernoulli margins. {cmd:frailty(none)} removes the latent multipliers. Both
-options retain the specified cross-event effects. Support labels may switch.
-The correlation in {cmd:e(rho)} accounts for the signs of u and v. Frailty
-correlation and post-event hazard ratios describe different sources of
-dependence. A causal reading of a post-event coefficient requires the
+For K hazards there are 2^K joint types, K estimated shifts and 2^K - 1
+free probability logits. Three hazards have eight cells, four have 16
+and five have 32. For three hazards the shares are ordered
+{cmd:p000 p100 p010 p110 p001 p101 p011 p111}. Within a cell label, the
+jth digit indicates whether hazard j uses its second support value.
+The first digit varies fastest across cells. The all-ones cell has
+logit zero. For K above two, the shift equations are {cmd:u1}, {cmd:u2},
+etc. With two hazards the existing equations remain {cmd:u}, {cmd:v},
+{cmd:p00}, {cmd:p10}, and {cmd:p01}, with {cmd:p11} the reference.
+
+{pstd}
+{cmd:frailty(independent)} uses K independent Bernoulli margins with
+logit equations {cmd:p1} through {cmd:pK}. {cmd:frailty(none)} removes
+all latent shifts. Both options retain the specified cross-event effects.
+Support labels can switch. {cmd:e(correlation)} contains the pairwise
+frailty correlations, accounting for the signs of the support shifts.
+A zero-variance frailty has undefined correlations, reported as missing.
+Frailty correlations and post-event hazard ratios describe different
+sources of dependence. A causal reading of a post-event coefficient requires the
 study's timing, selection, and censoring assumptions.
 
 {pstd}
@@ -218,17 +251,24 @@ the other event{p_end}
 {phang2}{cmd:toehaz t_alert t_report, failures(d_alert d_report) id(id) x1(i.team) x2(i.team) shift1(other) shiftcuts1(30) shift2(none)}{p_end}
 
 {pstd}From the checkout, run the simulated example in a fresh session with
-{cmd:do toehaz_example.do}. With a net installation, first obtain the
-ancillary do-file in your working directory with
-{cmd:net get toehaz, from("/absolute/path/to/toehaz")}.{p_end}
+{cmd:do toehaz_example.do}. After net installation, download the example do-files to your working
+directory with {cmd:net get toehaz, from("https://raw.githubusercontent.com/jakuboc/toehaz/main")}.{p_end}
+
+{pstd}
+The second do-file, {cmd:toehaz_three_example.do}, simulates invitation,
+activation and first report after signup. Activation can occur before an
+invitation. Both earlier events can affect reporting.
+{p_end}
+{phang2}{cmd:toehaz t_invite t_activate t_report, failures(d_invite d_activate d_report) id(id) shift2(@1) shift3(@1 @2) frailty(joint) vce(cluster organization)}{p_end}
 
 {title:Stored results}
 
 {pstd}
+{cmd:e(hazards)} is the number of modeled hazards.
 {cmd:e(b)}, {cmd:e(V)}, {cmd:e(N)}, {cmd:e(ll)}, {cmd:e(converged)}, and
 {cmd:e(sample)} describe the selected fit.
 {cmd:e(events1)}, {cmd:e(events2)}, {cmd:e(shortened1)}, and
-{cmd:e(shortened2)} describe effective follow-up.
+{cmd:e(shortened2)} describe effective follow-up. Every numbered result extends through hazard K.
 {cmd:e(durint1)}, {cmd:e(durint2)}, {cmd:e(shiftstops1)}, and
 {cmd:e(shiftstops2)} record the corresponding options. Clustered fits
 return {cmd:e(clustvar)}, {cmd:e(N_clust)}, and the model-based covariance
@@ -237,15 +277,17 @@ in {cmd:e(V_modelbased)}.
 intervals actually used. Setup searches each time grid for cuts inside each
 subject's risk window, merges coincident boundaries, and passes those
 intervals to JAX. Event-time evaluations are kept separately. {cmd:e(mixing)} stores
-cell probabilities in the order 00, 10, 01, 11; {cmd:e(rho)} stores the
-implied frailty correlation. These last two results are available for
-mixture models. {cmd:e(starts)} reports log likelihood, convergence, and
+the 2^K cell shares. {cmd:e(correlation)} stores the K by K matrix
+of frailty correlations. For two-hazard mixture fits, {cmd:e(rho)} also
+stores the scalar pairwise correlation. {cmd:e(starts)} reports log likelihood, convergence, and
 return code by start. {cmd:e(cmdline)} records the specification.
 
 {title:Scope}
 
 {pstd}
-This release fits two first-event processes with a shared follow-up origin,
+This release fits two to five first-event processes with a shared follow-up origin,
 baseline covariates, arbitrary observed trigger lists, and calendar and
-duration effects. Recurrent events, delayed entry, general covariate
-histories, and additional stochastic processes require extensions.
+duration effects. Each row contributes one joint likelihood and one frailty draw. A
+cluster identifier changes the covariance estimate. A shared event that
+should contribute once per cluster requires a cluster-level likelihood.
+Recurrent events and delayed entry require different risk sets.

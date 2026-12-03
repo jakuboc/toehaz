@@ -78,7 +78,6 @@ def _prepare_equation(data, j):
     """Prepare a ragged list of contributing intervals and one endpoint per row."""
     times = _vector(data, f"stop{j}")
     failure = _vector(data, f"fail{j}")
-    order = _vector(data, "order")
     zeros = np.zeros_like(times)
     groups = []
     if f"dur{j}" in data:
@@ -88,7 +87,9 @@ def _prepare_equation(data, j):
 
     lag = _vector(data, f"lag{j}") if f"lag{j}" in data else np.empty(0)
     post = np.r_[0.0, lag]
-    cross = int(data[f"cross{j}"])
+    # Older bivariate data use a single cross-trigger index and event order.
+    cross = int(data.get(f"cross{j}", 0))
+    prior = {}
     limits = {}
     k = 1
     while f"trigger{j}_{k}" in data:
@@ -96,6 +97,10 @@ def _prepare_equation(data, j):
         trigger = np.where(np.isnan(raw), np.inf, raw)
         label = f"trigger {k}"
         groups.append((label, post, trigger))
+        if f"prior{j}_{k}" in data:
+            prior[label] = _vector(data, f"prior{j}_{k}") == 1
+        elif k == cross:
+            prior[label] = _vector(data, "order") != j
         if f"until{j}_{k}" in data:
             until = _vector(data, f"until{j}_{k}")
             if np.any((trigger < np.inf) & (until < trigger)):
@@ -119,8 +124,8 @@ def _prepare_equation(data, j):
             for label, _, offset in groups:
                 if label.startswith("trigger"):
                     starts_now = end == offset[batch]
-                    if label == f"trigger {cross}":
-                        starts_now &= order[batch] != j
+                    if label in prior:
+                        starts_now &= prior[label][batch]
                     arriving |= starts_now
         seg = np.empty((width.size, len(groups)), dtype=np.int32)
         evt = np.empty((end.size, len(groups)), dtype=np.int32)
@@ -134,8 +139,9 @@ def _prepare_equation(data, j):
                 s[left >= until[owner]] = 0
                 handoff = (end == until) & (offset < end) & arriving
                 e[(end > until) | handoff] = 0
-            if groups[g][0] == f"trigger {cross}":
-                e[(order[batch] == j) & (end == offset)] = 0
+            label = groups[g][0]
+            if label in prior:
+                e[(~prior[label][batch]) & (end == offset)] = 0
             seg[:, g] = np.where(s, base + s, 0)
             evt[:, g] = np.where(e, base + e, 0)
             base += grid.size
@@ -173,22 +179,29 @@ def _prepare_equation(data, j):
     }
 
 
+# Retain the names of the original two entries in exported model data.
+_EQUATIONS = ("first", "second", "third", "fourth", "fifth")
+
+
 def mlad_setup(data):
-    """Called by mlad before tracing the likelihood, gradient and Hessian."""
-    first = _prepare_equation(data, 1)
-    second = _prepare_equation(data, 2)
+    """Build the interval lists before tracing the likelihood and derivatives."""
+    equations = {name: _prepare_equation(data, j)
+                 for j, name in enumerate(_EQUATIONS, 1) if f"stop{j}" in data}
     data.clear()
-    data.update(first=first, second=second)
-    # The ado reports these two counts after mlad releases the fitted arrays.
+    data.update(equations)
     global segment_counts
-    segment_counts = first["width"].size, second["width"].size
+    segment_counts = tuple(eq["width"].size for eq in equations.values())
+
+
+def _equations(data):
+    return [data[name] for name in _EQUATIONS if name in data]
 
 
 def mlad_setup_design(data, X):
     """Cache time effects shared by intervals with the same expanded design."""
-    first_time_design = 3
-    for name in ("first", "second"):
-        eq = data[name]
+    equations = _equations(data)
+    first_time_design = len(equations) + 1
+    for eq in equations:
         if eq["terms"].size and eq["width"].size:
             _cache_cells(eq, X[first_time_design])
         first_time_design += eq["terms"].size
@@ -291,29 +304,52 @@ def _hazard(xb, beta, design, eq):
     return eq["fail"] * log_end, total
 
 
+def _scaled_exposure(exposure, shift):
+    """Evaluate H exp(u), including zero exposure and an overflowing class."""
+    positive = exposure > 0
+    log_rate = jnp.log(jnp.where(positive, exposure, 1)) + shift
+    finite = log_rate < jnp.log(jnp.finfo(exposure.dtype).max)
+    # A class with infinite cumulative hazard has zero likelihood. Mask the
+    # exponential's argument too, to keep its zero posterior weight out of AD.
+    value = jnp.exp(jnp.where(positive & finite, log_rate, 0))
+    return jnp.where(positive, jnp.where(finite, value, jnp.inf), 0.0)
+
+
 def python_lli(beta, X, wt, M):
     """One weighted joint log-likelihood per subject, in Stata sample order."""
-    a, b = M["first"], M["second"]
-    k1, k2 = a["terms"].size, b["terms"].size
-    fixed = 2 + k1 + k2
-    y1, H1 = _hazard(X[1] @ beta[0], beta[2:2+k1], X[3:3+k1], a)
-    y2, H2 = _hazard(X[2] @ beta[1], beta[2+k1:fixed], X[3+k1:fixed+1], b)
-    if len(beta) == fixed:
-        return wt.ravel() * (y1 + y2 - H1 - H2)
+    equations = _equations(M)
+    count = len(equations)
+    start = count
+    events, exposures = [], []
+    for j, eq in enumerate(equations):
+        stop = start + eq["terms"].size
+        event, exposure = _hazard(X[j+1] @ beta[j], beta[start:stop],
+                                  X[start+1:stop+1], eq)
+        events.append(event)
+        exposures.append(exposure)
+        start = stop
+    event_sum = sum(events)
+    if len(beta) == start:
+        return wt.ravel() * (event_sum - sum(exposures))
 
-    u, v, *logits = beta[fixed:]
-    if len(logits) == 3:
-        # Cells (00, 10, 01, 11); p11 is the multinomial-logit reference.
-        logp = log_softmax(jnp.array([logits[0][0], logits[1][0], logits[2][0], 0.0]))
-    else:
-        p, q = logits[0][0], logits[1][0]
-        logp = log_softmax(jnp.array([0.0, p, q, p + q]))
+    shifts = beta[start:start+count]
+    logits = jnp.stack([b[0] for b in beta[start+count:]])
+    high = [eq["fail"] * u[0] - _scaled_exposure(H, u[0])
+            for eq, u, H in zip(equations, shifts, exposures)]
+    if logits.size == count:
+        # Independent Bernoulli mixing permits K two-point marginal sums.
+        logp = log_softmax(jnp.stack((jnp.zeros_like(logits), logits)), axis=0)
+        marginal = [jnp.logaddexp(-H + logp[0, j], h + logp[1, j])
+                    for j, (H, h) in enumerate(zip(exposures, high))]
+        return wt.ravel() * (event_sum + sum(marginal))
 
-    a0, b0 = -H1, -H2
-    a1 = a["fail"] * u[0] - jnp.exp(u[0]) * H1
-    b1 = b["fail"] * v[0] - jnp.exp(v[0]) * H2
-    joint = jnp.stack((a0 + b0, a1 + b0, a0 + b1, a1 + b1), axis=1)
-    return wt.ravel() * (y1 + y2 + logsumexp(joint + logp, axis=1))
+    # Append the new high states after the low states: the first hazard's
+    # bit varies fastest. The all-ones cell has reference logit zero.
+    joint = jnp.zeros((event_sum.size, 1), dtype=event_sum.dtype)
+    for H, h in zip(exposures, high):
+        joint = jnp.concatenate((joint - H[:, None], joint + h[:, None]), axis=1)
+    logp = log_softmax(jnp.append(logits, 0.))
+    return wt.ravel() * (event_sum + logsumexp(joint + logp, axis=1))
 
 
 def python_ll(beta, X, wt, M):
@@ -333,16 +369,23 @@ def _hazard_hessian(beta, design, wt, eq):
 
 def python_hessian(beta, X, wt, M):
     """Blockwise AD Hessian in Stata's active coefficient order for frailty(none)."""
-    first, second = M["first"], M["second"]
-    split = 2 + first["terms"].size
-    if len(beta) != split + second["terms"].size:
+    equations = _equations(M)
+    start = len(equations)
+    if len(beta) != start + sum(eq["terms"].size for eq in equations):
         raise ValueError("Blockwise Hessian requires frailty(none).")
 
-    h1 = _hazard_hessian([beta[0], *beta[2:split]], [X[1], *X[3:split+1]], wt, first)
-    h2 = _hazard_hessian([beta[1], *beta[split:]], [X[2], *X[split+1:]], wt, second)
-
-    # Stata puts both baseline equations before either hazard's time terms.
-    base1, time1 = np.split(np.arange(h1.shape[0]), [beta[0].size])
-    base2, time2 = np.split(h1.shape[0] + np.arange(h2.shape[0]), [beta[1].size])
-    order = np.concatenate((base1, base2, time1, time2))
-    return block_diag(h1, h2)[np.ix_(order, order)]
+    # Stata places all baseline coefficients before the time effects.
+    blocks, baseline_order, time_order = [], [], []
+    offset = 0
+    for j, eq in enumerate(equations):
+        stop = start + eq["terms"].size
+        block = _hazard_hessian([beta[j], *beta[start:stop]],
+                                [X[j+1], *X[start+1:stop+1]], wt, eq)
+        blocks.append(block)
+        indices = offset + np.arange(block.shape[0])
+        baseline_order.append(indices[:beta[j].size])
+        time_order.append(indices[beta[j].size:])
+        offset += block.shape[0]
+        start = stop
+    order = np.concatenate(baseline_order + time_order)
+    return block_diag(*blocks)[np.ix_(order, order)]

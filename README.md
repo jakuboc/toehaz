@@ -1,15 +1,25 @@
 # toehaz
 
-`toehaz` is a Stata command for estimating how the first occurrence of one event changes the hazard of another. It fits two piecewise-exponential hazards jointly. Each can have its own covariates, baseline duration bands, calendar effects, and changes in the hazard after an event. The default model allows unobserved propensities for the two events to be correlated.
+`toehaz` is a Stata command for estimating how the first occurrence of one event changes the hazard of another. It fits two to five piecewise-exponential hazards jointly from a common time origin. Each can have its own covariates, baseline duration bands, calendar effects, and changes in the hazard after an event. The default model allows unobserved propensities for the events to be correlated.
 
-## Run the synthetic example
+## Install
+
+In Stata 16.1 or later with Python, JAX, NumPy, and SciPy configured, run
+
+```stata
+net install mlad, from("https://raw.githubusercontent.com/jakuboc/mlad/main") replace
+net install toehaz, from("https://raw.githubusercontent.com/jakuboc/toehaz/main") replace
+```
+
+To download the synthetic example do-files to your current working directory, run `net get toehaz, from("https://raw.githubusercontent.com/jakuboc/toehaz/main")`.
+
+## Run the two-event example
 
 The example follows 4,500 simulated software accounts for up to 270 days after signup. Accounts can create their first alert or run their first report in either order. The simulation makes a first report double the rate of creating a first alert for the next 30 days. After that, the multiplier falls to 1.20. The reverse effect has its own two multipliers.
 
-Use Stata 16.1 or later with `mlad` and a Python environment containing JAX, NumPy, and SciPy. In a fresh Stata session, open the repository folder as the working directory and run
+After installation, run the example from the directory containing the do-file.
 
 ```stata
-net install toehaz, from("`c(pwd)'")
 do toehaz_example.do
 ```
 
@@ -34,14 +44,29 @@ toehaz t_alert t_report, failures(d_alert d_report) id(id) ///
 
 For example, `lincom [post1_1_1]_cons, eform` gives the first row. The fitted alert hazard is 2.05 times its pre-report level during the first 30 days after a report, holding account type, time since signup, calendar year, and latent type fixed (95% CI 1.84–2.30).
 
+## Three or more events
+
+List one elapsed time and one failure indicator per process, in the same order. Numbered references identify the event that changes a hazard. In this example all accounts are at risk of all three events from signup. An invitation can change the activation rate, and both invitation and activation can change the report rate.
+
+```stata
+toehaz t_invite t_activate t_report, failures(d_invite d_activate d_report) ///
+        id(id) shift2(@1) shift3(@1 @2) frailty(joint) ///
+        vce(cluster organization) starts(3) nolog
+
+matrix list e(mixing)
+matrix list e(correlation)
+```
+
+The [three-event example](toehaz_three_example.do) simulates these event histories and runs the fit. With three hazards the joint distribution has eight cells, seven free probability logits, and three hazard-specific frailty shifts. The cell labeled `p101` has the second support value in hazards 1 and 3. With four or five hazards there are 16 or 32 cells. Check the estimated shares and stability across starts, particularly when some event sequences are rare.
+
 ## Model options
 
-- `frailty(joint)` estimates four latent-type probabilities. `frailty(independent)` fits independent frailty distributions, and `frailty(none)` removes both frailties.
-- `shift2(none)` gives a one-way model in which a first report can change the alert hazard. External trigger times can also enter either hazard.
+- `frailty(joint)` estimates a probability for each of the 2^K latent types, where K is the number of hazards. `frailty(independent)` fits independent frailty distributions, and `frailty(none)` fits ordinary hazards without frailty.
+- `shift2(none)` gives a one-way model in which a first report can change the alert hazard. With three or more hazards, shifts default to none. Use `shift3(@1 @2)` for modeled events or supply externally observed trigger-time variables.
 - `shiftstops1(report_end)` ends the first report's effect on the alert hazard at an account-specific elapsed time. With several triggers, supply a stop variable or a dot for each one. An event exactly on a stop uses the ending window unless another trigger takes over at that instant.
 - `durint1(team)` lets the effect of account type vary across the alert duration bands. In the example above, `[dur1_2]team` is the change in the team-account log hazard coefficient at day 60 relative to the first band. `durint2()` uses the report hazard's own grid.
 - `vce(cluster organization_id)` groups subject scores by organization for cluster-robust standard errors. Keep `id(id)` for the individual account identifier.
-- `ties(first)`, `ties(second)`, or `ties(order_var)` specifies the order of tied events when a hazard depends on that order.
+- `ties(1 2 3)` orders linked same-day events from first to last. Use `ties(rank1 rank2 rank3)` for subject-specific ranks. The two-hazard forms `ties(first)`, `ties(second)`, and `ties(order_var)` also work.
 - `constraints(1 2)` applies numbered Stata linear restrictions. The default iteration log shows the log likelihood. Add `trace` to see the coefficient vector at each iteration, or use `nolog` to suppress the log.
 
 Estimation uses `mlad` with a JAX gradient and Hessian. Both `vce(robust)` and `vce(cluster groupvar)` require a version of `mlad` supporting `scoretype(direct)`, as in the 1.3.0 fork. See `help toehaz` for the full syntax, risk-set rules, and stored results.

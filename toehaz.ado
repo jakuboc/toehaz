@@ -1,4 +1,4 @@
-*! 0.3.0 Codex 02dec2026
+*! 0.4.0 Codex 03dec2026
 program define toehaz, eclass
         version 16.1
 
@@ -12,18 +12,19 @@ program define toehaz, eclass
         }
 
         local cmdline `"toehaz `0'"'
-        syntax varlist(min=2 max=2 numeric) [if] [in], ///
-                FAILures(varlist min=2 max=2 numeric) ///
-                [ID(varname) X1(varlist fv numeric) X2(varlist fv numeric) ///
-                DURation1(numlist ascending >0) ///
-                DURation2(numlist ascending >0) ///
-                DURINT1(varlist fv numeric) DURINT2(varlist fv numeric) ///
-                SHIFTSTOPS1(string) SHIFTSTOPS2(string) ///
-                SHIFT1(string) SHIFT2(string) ///
-                SHIFTCuts1(numlist ascending >0) ///
-                SHIFTCuts2(numlist ascending >0) ///
-                ORigin(varname numeric) CALendar(string) ///
-                TIES(string) CLOSED1 CLOSED2 FRAILty(string) ///
+        syntax varlist(min=2 max=5 numeric) [if] [in] [, *]
+        local hazards : word count `varlist'
+        forvalues j = 1/`hazards' {
+                local indexed `indexed' X`j'(varlist fv numeric) ///
+                        DURation`j'(numlist ascending >0) ///
+                        DURINT`j'(varlist fv numeric) SHIFT`j'(string) ///
+                        SHIFTCuts`j'(numlist ascending >0) ///
+                        SHIFTSTOPS`j'(string) CLOSED`j'
+        }
+        syntax varlist(min=2 max=5 numeric) [if] [in], ///
+                FAILures(varlist min=`hazards' max=`hazards' numeric) ///
+                [ID(varname) `indexed' ORigin(varname numeric) ///
+                CALendar(string) TIES(string) FRAILty(string) ///
                 VCE(string) STARTS(integer 0) ITERate(integer 200) ///
                 FROM(name) Constraints(numlist integer >0) TRACE NOLOG ///
                 Level(cilevel)]
@@ -53,7 +54,7 @@ program define toehaz, eclass
                 markout `touse' `id', strok
         }
 
-        forvalues j = 1/2 {
+        forvalues j = 1/`hazards' {
                 local t`j' : word `j' of `varlist'
                 local d`j' : word `j' of `failures'
                 if "`durint`j''" != "" & "`duration`j''" == "" {
@@ -117,9 +118,47 @@ program define toehaz, eclass
                 exit 198
         }
 
-        tempvar stop1 stop2 fail1 fail2 other1 other2 order
+        * Ranks are needed only for a modeled source tied with its receiver.
+        forvalues j = 1/`hazards' {
+                local rank`j' .
+        }
+        if `hazards' == 2 & inlist("`ties'", "first", "second") {
+                local rank1 = 1 + ("`ties'" == "second")
+                local rank2 = 3 - `rank1'
+        }
+        else if `hazards' == 2 & wordcount("`ties'") == 1 {
+                confirm numeric variable `ties', exact
+                local rank1 `ties'
+                local rank2 (3 - `ties')
+        }
+        else if "`ties'" != "" {
+                if wordcount("`ties'") != `hazards' {
+                        display as error "ties() requires an ordering of " ///
+                                "all `hazards' events or one rank variable " ///
+                                "per event."
+                        exit 198
+                }
+                gettoken first remaining : ties
+                capture confirm integer number `first'
+                if !_rc {
+                        forvalues j = 1/`hazards' {
+                                local rank`j' : list posof "`j'" in ties
+                                if !`rank`j'' {
+                                        display as error "ties() must list " ///
+                                                "each event number once."
+                                        exit 198
+                                }
+                        }
+                }
+                else {
+                        forvalues j = 1/`hazards' {
+                                local rank`j' : word `j' of `ties'
+                                confirm numeric variable `rank`j'', exact
+                        }
+                }
+        }
 
-        forvalues j = 1/2 {
+        forvalues j = 1/`hazards' {
                 capture assert `t`j'' >= 0 & ///
                         inlist(`d`j'', 0, 1) if `touse'
                 if _rc {
@@ -127,21 +166,23 @@ program define toehaz, eclass
                                 " and failures must equal 0 or 1."
                         exit 459
                 }
+                tempvar stop`j' fail`j' observed`j'
                 quietly generate double `stop`j'' = `t`j'' if `touse'
                 quietly generate byte `fail`j'' = `d`j'' if `touse'
-                local k = 3 - `j'
-                quietly generate double `other`j'' = `t`k'' ///
-                        if `touse' & `d`k'' == 1
+                quietly generate double `observed`j'' = `t`j'' ///
+                        if `touse' & `d`j''
+        }
 
+        forvalues j = 1/`hazards' {
                 if "`shift`j''" == "" {
-                        local shift`j' other
+                        local shift`j' = cond(`hazards' == 2, "other", "none")
                 }
                 if "`shift`j''" == "none" & "`shiftcuts`j''" != "" {
                         display as error "shiftcuts`j'() requires a trigger."
                         exit 198
                 }
-                local cross`j' 0
                 local names
+                local sources`j'
                 foreach trigger of local shift`j' {
                         if "`trigger'" == "none" {
                                 if "`shift`j''" != "none" {
@@ -150,12 +191,12 @@ program define toehaz, eclass
                                 continue
                         }
                         if "`trigger'" == "other" {
-                                local cross`j' = wordcount("`names'") + 1
-                                local v `other`j''
-                        }
-                        else {
-                                confirm numeric variable `trigger', exact
-                                local v `trigger'
+                                if `hazards' != 2 {
+                                        display as error "Use @# to name " ///
+                                                "a modeled event in shift`j'()."
+                                        exit 198
+                                }
+                                local trigger @`=3 - `j''
                         }
                         local found : list trigger in names
                         if `found' {
@@ -163,6 +204,31 @@ program define toehaz, eclass
                                 exit 198
                         }
                         local names `names' `trigger'
+                        local source 0
+                        if substr("`trigger'", 1, 1) == "@" {
+                                if !regexm("`trigger'", "^@[1-`hazards']$") {
+                                        display as error "Unknown modeled " ///
+                                                "event `trigger' in shift`j'()."
+                                        exit 198
+                                }
+                                local source = substr("`trigger'", 2, .)
+                                if `source' == `j' {
+                                        display as error "Hazard `j' cannot " ///
+                                                "use its own event as a trigger."
+                                        exit 198
+                                }
+                                local v `observed`source''
+                                if "`closed`source''" == "" {
+                                        quietly replace `stop`j'' = ///
+                                                min(`stop`j'', `t`source'') ///
+                                                if `touse' & !`d`source''
+                                }
+                        }
+                        else {
+                                confirm numeric variable `trigger', exact
+                                local v `trigger'
+                        }
+                        local sources`j' `sources`j'' `source'
                         local triggers`j' `triggers`j'' `v'
                 }
 
@@ -172,18 +238,9 @@ program define toehaz, eclass
                                 "trigger in shiftstops`j'()."
                         exit 198
                 }
-
-                * End exposure once an active trigger history becomes unknown.
-                local trimmed`j' 0
-                if `cross`j'' & "`closed`k''" == "" {
-                        quietly count if `touse' & !`d`k'' & ///
-                                `t`k'' < `t`j''
-                        local trimmed`j' = r(N)
-                        quietly replace `fail`j'' = 0 if `touse' & ///
-                                !`d`k'' & `t`k'' < `t`j''
-                        quietly replace `stop`j'' = `t`k'' if `touse' & ///
-                                !`d`k'' & `t`k'' < `t`j''
-                }
+                quietly count if `touse' & `stop`j'' < `t`j''
+                local trimmed`j' = r(N)
+                quietly replace `fail`j'' = 0 if `touse' & `stop`j'' < `t`j''
 
                 quietly count if `touse' & `fail`j''
                 local events`j' = r(N)
@@ -217,31 +274,14 @@ program define toehaz, eclass
                 }
         }
 
-        quietly generate byte `order' = . if `touse'
-        if inlist("`ties'", "first", "second") {
-                quietly replace `order' = 1 + ("`ties'" == "second") ///
-                        if `touse'
-        }
-        else if "`ties'" != "" {
-                confirm numeric variable `ties', exact
-                quietly replace `order' = `ties' if `touse' & ///
-                        inlist(`ties', 1, 2)
-        }
-        if `cross1' | `cross2' {
-                quietly count if `touse' & `fail1' & `fail2' & ///
-                        `stop1' == `stop2' & missing(`order')
-                if r(N) {
-                        display as error r(N) " tied failures require" ///
-                                " ties(first), ties(second), or ties(varname)."
-                        exit 459
-                }
-        }
         if "`from'" != "" {
                 confirm matrix `from'
         }
-        if `trimmed1' + `trimmed2' {
-                display as text "Follow-up shortened at loss of trigger" ///
-                        " history: hazard 1 = `trimmed1', hazard 2 = `trimmed2'."
+        forvalues j = 1/`hazards' {
+                if `trimmed`j'' {
+                        display as text "Follow-up shortened at loss of " ///
+                                "trigger history in hazard `j': `trimmed`j''."
+                }
         }
 
         capture which mlad
@@ -254,24 +294,24 @@ program define toehaz, eclass
         quietly findfile mladutil.py
         local utilpath `"`r(fn)'"'
 
-        tempname crossA crossB
-        scalar `crossA' = `cross1'
-        scalar `crossB' = `cross2'
-        local eqs (hazard1: = `x1') (hazard2: = `x2')
-        local extra `stop1' `stop2' `fail1' `fail2' `order'
-        local keys stop1 stop2 fail1 fail2 order
+        forvalues j = 1/`hazards' {
+                local eqs `eqs' (hazard`j': = `x`j'')
+                local extra `extra' `stop`j'' `fail`j''
+                local keys `keys' stop`j' fail`j'
+        }
         if "`origin'" != "" {
                 local extra `extra' `origin'
                 local keys `keys' origin
         }
 
-        forvalues j = 1/2 {
+        forvalues j = 1/`hazards' {
                 quietly summarize `stop`j'' if `touse', meanonly
                 if r(sum) <= 0 {
                         display as error "Hazard `j' has no positive exposure."
                         exit 459
                 }
                 local rate`j' = ln(`events`j'' / r(sum))
+                local rates `rates' `rate`j''
                 local count 1
                 foreach cut of local duration`j' {
                         local ++count
@@ -283,6 +323,29 @@ program define toehaz, eclass
                 local number 0
                 foreach v of local triggers`j' {
                         local ++number
+                        local source : word `number' of `sources`j''
+                        if `source' {
+                                local rj `rank`j''
+                                local rs `rank`source''
+                                quietly count if `touse' & `fail`j'' & ///
+                                        `stop`j'' == `v' & ( ///
+                                        !inrange(`rj', 1, `hazards') | ///
+                                        !inrange(`rs', 1, `hazards') | ///
+                                        `rj' != int(`rj') | ///
+                                        `rs' != int(`rs') | `rj' == `rs')
+                                if r(N) {
+                                        display as error r(N) " tied " ///
+                                                "failures need distinct " ///
+                                                "ranks for events `source' " ///
+                                                "and `j' in ties()."
+                                        exit 459
+                                }
+                                tempvar prior
+                                quietly generate byte `prior' = ///
+                                        (`rs' < `rj') if `touse'
+                                local extra `extra' `prior'
+                                local keys `keys' prior`j'_`number'
+                        }
                         tempvar trig
                         quietly generate double `trig' = `v' if `touse'
                         local extra `extra' `trig'
@@ -322,12 +385,26 @@ program define toehaz, eclass
                 }
         }
         if "`frailty'" != "none" {
-                local eqs `eqs' (u:) (v:)
+                forvalues j = 1/`hazards' {
+                        local support u`j'
+                        if `hazards' == 2 {
+                                local support = cond(`j' == 1, "u", "v")
+                        }
+                        local eqs `eqs' (`support':)
+                }
                 if "`frailty'" == "joint" {
-                        local eqs `eqs' (p00:) (p10:) (p01:)
+                        mata: st_local("cells", ///
+                                invtokens(_toehaz_cellnames(`hazards')))
+                        local reference : word `=2^`hazards'' of `cells'
+                        local free : list cells - reference
+                        foreach cell of local free {
+                                local eqs `eqs' (`cell':)
+                        }
                 }
                 else {
-                        local eqs `eqs' (p1:) (p2:)
+                        forvalues j = 1/`hazards' {
+                                local eqs `eqs' (p`j':)
+                        }
                 }
         }
         if "`mats'" != "" {
@@ -344,16 +421,17 @@ program define toehaz, eclass
         python: import os, sys
         python: from sfi import Macro
         python: _toehaz_oldpath = sys.path.copy()
-        python: sys.path[:0] = [os.path.dirname(Macro.getLocal(p)) ///
+        python: sys.path[:0] = [os.path.dirname(os.path.abspath( ///
+                os.path.expanduser(Macro.getLocal(p)))) ///
                 for p in ("llpath", "utilpath")]
 
         local show = cond(c(noisily), "noisily", "quietly")
         capture `show' {
                 _toehaz_run `eqs' if `touse', other(`extra') ///
-                        names(`keys') `matopt' scalars(`crossA' `crossB') ///
+                        names(`keys') `matopt' hazards(`hazards') ///
                         frailty(`frailty') vce(`vcetype') `clusteropt' ///
                         starts(`starts') ///
-                        iterate(`iterate') rates(`rate1' `rate2') ///
+                        iterate(`iterate') rates(`rates') ///
                         `fromopt' `constraintsopt' `trace' `nolog'
         }
         local rc = _rc
@@ -362,7 +440,7 @@ program define toehaz, eclass
                 exit `rc'
         }
 
-        forvalues j = 1/2 {
+        forvalues j = 1/`hazards' {
                 ereturn scalar events`j' = `events`j''
                 ereturn scalar shortened`j' = `trimmed`j''
                 ereturn local duration`j' "`duration`j''"
@@ -372,6 +450,7 @@ program define toehaz, eclass
                 ereturn local shiftcuts`j' "`shiftcuts`j''"
                 ereturn local closed`j' "`closed`j''"
         }
+        ereturn scalar hazards = `hazards'
         ereturn local frailty "`frailty'"
         ereturn local calendar "`calendar'"
         ereturn local origin "`origin'"
@@ -386,12 +465,12 @@ end
 program define _toehaz_run, eclass
         version 16.1
         syntax anything [if], OTHER(varlist) NAMES(string) ///
-                SCALars(string) FRAILty(string) VCE(string) ///
+                HAZards(integer) FRAILty(string) VCE(string) ///
                 STARTS(integer) ITERate(integer) RATES(numlist) ///
                 [MATrices(string) MATNames(string) FROM(name) ///
                 Constraints(numlist) CLuster(varname) TRACE NOLOG]
 
-        tempname init best history probability
+        tempname init best history probability correlation
         matrix `history' = J(`starts', 3, .)
         matrix colnames `history' = ll converged rc
         local bestconv -1
@@ -415,26 +494,8 @@ program define _toehaz_run, eclass
         local show = cond(c(noisily), "noisily", "quietly")
         forvalues i = 1/`starts' {
                 if "`from'" == "" {
-                        local a : word 1 of `rates'
-                        local b : word 2 of `rates'
-                        local u = 0.7 + 0.25 * ln(`i')
-                        local v = `u' * (1 + 0.2 * mod(`i', 3))
-                        if "`frailty'" != "none" {
-                                local a = `a' - ln((1 + exp(`u')) / 2)
-                                local b = `b' - ln((1 + exp(`v')) / 2)
-                        }
-                        matrix `init' = (`a', `b')
-                        local names0 hazard1:_cons hazard2:_cons
-                        if "`frailty'" != "none" {
-                                matrix `init' = `init', `u', `v'
-                                local names0 `names0' u:_cons v:_cons
-                        }
-                        if "`frailty'" == "joint" {
-                                local tilt = mod(`i' - 1, 3) - 1
-                                matrix `init' = `init', `tilt', `tilt'
-                                local names0 `names0' p10:_cons p01:_cons
-                        }
-                        matrix colnames `init' = `names0'
+                        mata: _toehaz_start("`init'", `hazards', ///
+                                "`frailty'", `i')
                         local initial `init'
                 }
                 else {
@@ -449,7 +510,6 @@ program define _toehaz_run, eclass
                         mlmethod(d2) adtype(revfwd) `hessian' search(off) ///
                         init(`initial') iterate(`iterate') ///
                         othervars(`other') othervarnames(`names') ///
-                        scalars(`scalars') scalarnames(cross1 cross2) ///
                         `grid' `restrict' `sandwich' `trace' `nolog'
                 local rc = _rc
                 matrix `history'[`i', 3] = `rc'
@@ -479,22 +539,39 @@ program define _toehaz_run, eclass
         python: import toehaz_ll
         python: Macro.setLocal("counts", ///
                 " ".join(map(str, toehaz_ll.segment_counts)))
-        forvalues j = 1/2 {
+        forvalues j = 1/`hazards' {
                 local count : word `j' of `counts'
                 ereturn scalar segments`j' = `count'
         }
         ereturn matrix starts = `history'
         if "`frailty'" != "none" {
-                mata: _toehaz_mixing("`frailty'", "`probability'")
-                matrix colnames `probability' = p00 p10 p01 p11
+                mata: _toehaz_mixing(`hazards', "`frailty'", ///
+                        "`probability'", "`correlation'")
+                mata: st_local("cellnames", ///
+                        invtokens(_toehaz_cellnames(`hazards')))
+                matrix colnames `probability' = `cellnames'
+
+                forvalues j = 1/`hazards' {
+                        local labels `labels' hazard`j'
+                }
+                matrix rownames `correlation' = `labels'
+                matrix colnames `correlation' = `labels'
+                if `hazards' == 2 {
+                        ereturn scalar rho = `correlation'[1, 2]
+                }
                 ereturn matrix mixing = `probability'
-                ereturn scalar rho = `rho'
+                ereturn matrix correlation = `correlation'
         }
 end
 
 program define _toehaz_display
         syntax , Level(cilevel)
-        display as text _newline "Bivariate timing-of-events model" ///
+        local hazards = e(hazards)
+        if missing(`hazards') {
+                local hazards 2
+        }
+        local title = cond(`hazards' == 2, "Bivariate", "`hazards'-hazard")
+        display as text _newline "`title' timing-of-events model" ///
                 "   (" as result "`e(frailty)'" as text " frailty)"
         display as text "Subjects = " as result %9.0fc e(N) ///
                 as text "     Log likelihood = " as result %14.5f e(ll)
@@ -503,35 +580,142 @@ program define _toehaz_display
         }
         ereturn display, level(`level')
         if "`e(frailty)'" != "none" {
-                display as text "Frailty correlation = " as result ///
-                        %7.4f e(rho) as text "   (cell shares in e(mixing))"
+                if `hazards' == 2 {
+                        display as text "Frailty correlation = " as result ///
+                                %7.4f e(rho) as text ///
+                                "   (cell shares in e(mixing))"
+                }
+                else {
+                        display as text "Frailty correlations" ///
+                                "   (cell shares in e(mixing))"
+                        matlist e(correlation), format(%9.4f)
+                }
         }
 end
 
 version 16.1
 mata:
-void _toehaz_mixing(string scalar method, string scalar destination)
+real matrix _toehaz_cellbits(real scalar hazards)
 {
-        real rowvector b, logit, p
-        real scalar k, rho, denom
+        real scalar j
+        real colvector code
+        real matrix bits
 
+        code = 0 :: (2^hazards - 1)
+        bits = J(rows(code), hazards, 0)
+        for (j = 1; j <= hazards; j++) {
+                bits[,j] = mod(floor(code / 2^(j-1)), 2)
+        }
+        return(bits)
+}
+
+string rowvector _toehaz_cellnames(real scalar hazards)
+{
+        real matrix bits
+        real scalar i
+        string rowvector names
+
+        bits = _toehaz_cellbits(hazards)
+        names = J(1, rows(bits), "")
+        for (i = 1; i <= rows(bits); i++) {
+                names[i] = "p" + invtokens(strofreal(bits[i,]), "")
+        }
+        return(names)
+}
+
+void _toehaz_start(string scalar destination, real scalar hazards,
+        string scalar method, real scalar trial)
+{
+        real scalar j, u, tilt, last
+        real rowvector values, jumps, active
+        string rowvector names, labels
+
+        values = strtoreal(tokens(st_local("rates")))
+        names = "hazard" :+ strofreal(1..hazards)
+        if (method != "none") {
+                u = 0.7 + 0.25 * ln(trial)
+                jumps = J(1, hazards, u)
+                for (j = 2; j <= hazards; j++) {
+                        jumps[j] = u * (1 + 0.2 * mod(trial + j - 2, 3))
+                }
+
+                values = (values :- ln((1 :+ exp(jumps)) / 2)), jumps
+                if (hazards == 2) names = names, "u", "v"
+                else names = names, ("u" :+ strofreal(1..hazards))
+
+                if (method == "joint") {
+                        /* Complementary cells receive the same weight, so
+                           each initial marginal probability stays at 1/2. */
+                        labels = _toehaz_cellnames(hazards)
+                        active = rowsum(_toehaz_cellbits(hazards))'
+                        last = cols(active) - 1
+                        active = active[1..last]
+                        tilt = mod(trial - 1, 3) - 1
+                        values = values, (tilt * active :*
+                                (hazards :- active) / (hazards - 1))
+                        names = names, labels[1..last]
+                }
+        }
+
+        st_matrix(destination, values)
+        st_matrixcolstripe(destination, (names', J(cols(names), 1, "_cons")))
+}
+
+void _toehaz_mixing(real scalar hazards, string scalar method,
+        string scalar destination, string scalar correlation)
+{
+        real rowvector b, jump
+        real colvector logit, p, low, high, valid
+        real matrix bits, standardized, rho
+        real scalar j, k, nlogits, q0, q1
+
+        bits = _toehaz_cellbits(hazards)
         b = st_matrix("e(b)")
-        k = cols(b)
+        nlogits = (method == "joint" ? rows(bits) - 1 : hazards)
+        k = cols(b) - nlogits
+        jump = b[k-hazards+1..k]
+        logit = b[k+1..cols(b)]'
+
         if (method == "joint") {
-                logit = b[k-2..k], 0
-                k = k - 3
+                logit = logit \ 0
+                p = exp(logit :- max(logit))
         }
         else {
-                logit = 0, b[k-1], b[k], b[k-1] + b[k]
-                k = k - 2
+                p = J(rows(bits), 1, 1)
+                for (j = 1; j <= hazards; j++) {
+                        p = p :* exp(bits[,j] * logit[j] :-
+                                max((0, logit[j]))) / (1 + exp(-abs(logit[j])))
+                }
         }
-        p = exp(logit :- max(logit))
         p = p / sum(p)
-        denom = sqrt((p[1]+p[3]) * (p[2]+p[4]) *
-                (p[1]+p[2]) * (p[3]+p[4]))
-        rho = sign(b[k-1]) * sign(b[k]) * (p[1]*p[4] - p[2]*p[3]) / denom
-        if (!b[k-1] | !b[k]) rho = .
-        st_matrix(destination, p)
-        st_local("rho", strofreal(rho, "%24.17g"))
+        st_matrix(destination, p')
+
+        /* Scale indicators by the square root of the cell weight. Computing
+           both marginal shares directly retains tiny nonzero shares. */
+        standardized = J(rows(bits), hazards, 0)
+        valid = J(hazards, 1, 0)
+        for (j = 1; j <= hazards; j++) {
+                low = selectindex(1 :- bits[,j])
+                high = selectindex(bits[,j])
+                q0 = sum(p[low])
+                q1 = sum(p[high])
+                valid[j] = jump[j] != 0 & q0 > 0 & q1 > 0
+                if (valid[j] & method == "joint") {
+                        standardized[low,j] = -sign(jump[j]) *
+                                sqrt(p[low] / q0) * sqrt(q1)
+                        standardized[high,j] = sign(jump[j]) *
+                                sqrt(p[high] / q1) * sqrt(q0)
+                }
+        }
+
+        rho = quadcross(standardized, standardized)
+        for (j = 1; j <= hazards; j++) {
+                if (valid[j]) rho[j,j] = 1
+                else {
+                        rho[j,] = J(1, hazards, .)
+                        rho[,j] = J(hazards, 1, .)
+                }
+        }
+        st_matrix(correlation, rho)
 }
 end
