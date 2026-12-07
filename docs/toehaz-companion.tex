@@ -1,110 +1,74 @@
-% Build from docs/ with: latexmk -pdf toehaz-companion.tex
+% Compile twice with pdflatex to resolve citations and cross-references.
 \documentclass[11pt,a4paper]{article}
 \usepackage[T1]{fontenc}
-\usepackage[margin=24mm,top=23mm,bottom=23mm,headheight=14pt]{geometry}
-\usepackage{amsmath,amssymb}
-\usepackage{newtxtext,newtxmath,microtype}
-\usepackage{booktabs,tabularx,array,xcolor,listings,enumitem,fancyhdr}
-\usepackage{titlesec}
-\usepackage[colorlinks=true,linkcolor=teal,urlcolor=teal,bookmarksnumbered=true]{hyperref}
-\hypersetup{pdftitle={toehaz: A technical companion to multivariate timing-of-events models in Stata},
-  pdfsubject={Technical documentation for toehaz 0.5.0}}
-\definecolor{ink}{HTML}{193743}
-\definecolor{accent}{HTML}{006862}
-\definecolor{shade}{HTML}{F1F6F5}
-\hypersetup{linkcolor=accent,urlcolor=accent}
-\titleformat{\section}{\Large\bfseries\color{ink}}{\thesection}{.65em}{}
-\titleformat{\subsection}{\large\bfseries\color{ink}}{}{0em}{}
-\titlespacing*{\section}{0pt}{0pt}{8pt}
-\titlespacing*{\subsection}{0pt}{8pt}{2pt}
-\pagestyle{fancy}\fancyhf{}
-\fancyhead[L]{\small\textsf{toehaz}\enspace\textcolor{accent}{/}\enspace Technical companion}
-\fancyhead[R]{\small Version 0.5.0}
-\fancyfoot[R]{\small\thepage}
-\renewcommand{\headrulewidth}{.35pt}
-\setlength{\parindent}{0pt}
-\setlength{\parskip}{4pt plus 1pt minus 1pt}
-\setlist{nosep,leftmargin=1.3em}
-\setlength{\emergencystretch}{1.2em}
-\renewcommand{\arraystretch}{1.15}
-\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
-\newcommand{\st}[1]{\texttt{\detokenize{#1}}}
-\newcommand{\I}{\mathrm{I}}
-\newcommand{\giv}{\,\vert\,}
-\newcommand{\E}{\mathrm{E}}
-\newcommand{\R}{\mathbb R}
-\newcommand{\repo}{https://github.com/jakuboc/toehaz}
-\lstdefinestyle{stata}{basicstyle=\small\ttfamily,backgroundcolor=\color{shade},
-  columns=fullflexible,keepspaces=true,showstringspaces=false,frame=single,
-  rulecolor=\color{shade},framesep=5pt,xleftmargin=5pt,xrightmargin=5pt,
-  aboveskip=6pt,belowskip=5pt}
-\lstset{style=stata}
-\raggedbottom
+\usepackage{amsmath}
+\setlength{\emergencystretch}{2em}
+
+\title{Timing-of-events models with \texttt{toehaz}}
+\author{}
+\date{Technical companion to version 0.5.0\\7 December 2026}
+
 \begin{document}
-\thispagestyle{empty}
-{\small\textsf{\color{accent} TECHNICAL COMPANION}\hfill Version 0.5.0 \enspace / \enspace 7 December 2026}
-\par\vspace{7mm}
-{\fontsize{31}{34}\selectfont\bfseries\color{ink} Timing-of-events models\\[2pt] with \texttt{toehaz}\par}
-\vspace{3mm}
-{\large Joint estimation of two to five first-event hazards in Stata\par}
-\vspace{4mm}
+
+\maketitle
+
+\begin{abstract}
+The Stata command \texttt{toehaz} fits two to five first-event hazards from a
+common time origin. Each hazard can respond to the realized timing of other
+events, and the latent log hazards can be correlated across equations.
+This companion derives the subject likelihood, gives the conventions for
+censoring and tied events, and documents estimation and inference. Two
+reproducible examples connect the model parameters to Stata's output.
+\end{abstract}
+
+\tableofcontents
+\clearpage
+
+\section{The timing-of-events model}
+
 When people receive a treatment at different times, two mechanisms can change the
 observed outcome hazard after treatment. Treatment can alter an individual's
 rate, and the individuals treated at a particular time can differ in their
 underlying propensity to experience the outcome. A joint model represents both
 mechanisms.
 
-\subsection*{A two-equation starting point}
+\subsection*{A two-equation specification}
 Let $t_s$ be time to a first sanction and $t_u$ time to an exit from welfare to
-work. In the notation of van den Berg, van der Klaauw, and van Ours (2004,
-pp.~223--225), one specification is
+work. Following van den Berg, van der Klaauw, and van Ours
+\cite[pp.~223--225]{sanctions}, write
 \begin{align}
-\theta_u(t\giv x,v_u,t_s)&=\lambda_u(t)
- \exp\{x'\beta_u+\delta\,\I(t_s<t)+v_u\}, \nonumber\\
-\theta_s(t\giv x,v_s)&=\lambda_s(t)\exp\{x'\beta_s+v_s\}.
+\theta_u(t\mid x,v_u,t_s)&=\lambda_u(t)
+ \exp\{x'\beta_u+\delta\,\mathrm{I}(t_s<t)+v_u\}, \nonumber\\
+\theta_s(t\mid x,v_s)&=\lambda_s(t)\exp\{x'\beta_s+v_s\}.
 \label{eq:canonical}
 \end{align}
 Here $\theta$ is the transition rate, $\lambda$ describes baseline duration
 dependence, and $\exp(\delta)$ is the multiplier after a sanction for someone
 with given $x$ and $v_u$. Dependence between $v_u$ and $v_s$ represents selection
 on unobserved characteristics. Number the exit first and the sanction second
-in Stata. Then \st{shift1(@2) shift2(none)} specifies this direction of effect.
+in Stata. Then \texttt{shift1(@2) shift2(none)} specifies this direction of effect.
 
-\href{https://doi.org/10.1111/1468-0262.00456}{Abbring and van den Berg (2003)} study identification from event timing under
+Abbring and van den Berg \cite{abbring} study identification from event timing under
 assumptions including no anticipation. In this example, a future sanction does
 not itself change the pre-sanction exit rate. A causal interpretation also
 requires a defensible assignment and censoring model for the application.
-For the distribution of unobservables, \st{toehaz} follows the discrete-mixture
-approach of \href{https://doi.org/10.2307/1911491}{Heckman and Singer (1984)} and specifies two support values per
+For the distribution of unobservables, \texttt{toehaz} follows the discrete-mixture
+approach of Heckman and Singer \cite{heckman} and specifies two support values per
 hazard. Their separation and the joint cell probabilities are estimated.
-
-\subsection*{Contents}
-\begin{tabularx}{\linewidth}{@{}Yr@{\qquad}Yr@{}}
-\hyperref[sec:hazard]{Hazards and coefficients} & \pageref{sec:hazard} &
-\hyperref[sec:em]{Pooled and EM starts} & \pageref{sec:em}\\
-\hyperref[sec:history]{Observation, triggers and ties} & \pageref{sec:history} &
-\hyperref[sec:infer]{Optimization and inference} & \pageref{sec:infer}\\
-\hyperref[sec:lik]{Likelihood and exposure calculation} & \pageref{sec:lik} &
-\hyperref[sec:opts]{Stata option reference} & \pageref{sec:opts}\\
-\hyperref[sec:mix]{Mixing probabilities and correlation} & \pageref{sec:mix} &
-\hyperref[sec:results]{Worked fits and stored results} & \pageref{sec:results}\\
-\end{tabularx}
-\par\vfill{\small\href{\repo}{Package repository and installation}
-\hfill\hyperref[sec:refs]{References and source files}}
-\newpage
 
 \section{Hazards and coefficients}\label{sec:hazard}
 Let $i$ index subjects and $j=1,\ldots,K$ index event types, with $2\le K\le5$.
 Elapsed time $t$ runs from a common origin within a subject. Write $a_i$ for
 its calendar date, $x_{ij}$ for baseline regressors, $z_{ij}$ for regressors
 whose coefficients vary with duration, and $\mathcal H_i(t)$ for the observed
-event and trigger history available at $t$. The transition rate while at risk is
+event and trigger history available at $t$. Suppressing these observed
+conditioning variables in the notation, the transition rate while at risk is
 \begin{align}
-\theta_{ij}(t\giv \mathcal H_i(t),x_{ij},z_{ij},v_{ij})
+\theta_{ij}(t\mid v_{ij})
 ={}&\lambda_j(t)\exp\!\left\{x_{ij}'\beta_j
  +\sum_{b=2}^{B_j} I_{jb}(t)\,z_{ij}'\gamma_{jb}
  +\kappa_{j,c(a_i+t)} \right. \nonumber\\[-2pt]
-&\hspace{22mm}\left.{}+\sum_{r=1}^{R_j}\sum_{h=1}^{H_j}
+&\qquad\left.{}+\sum_{r=1}^{R_j}\sum_{h=1}^{H_j}
           \delta_{jrh}D_{ijrh}(t)+v_{ij}\right\},
 \label{eq:hazard}\\
 \lambda_j(t)={}&\exp\!\left\{\mu_j+
@@ -117,29 +81,26 @@ calendar period for each hazard has $\kappa=0$. Each $D_{ijrh}$ indicates
 lag band $h$ after trigger $r$, subject to its stop and to the tie convention.
 The triggers are indexed in the order listed. They share the receiving hazard's lag cuts and have separate coefficients.
 For a trigger at $s$ with stop $e$ and lag cuts $\ell_{j,1},\ldots$,
-its exposure indicator is $D_{ijrh}(t)=\I(s\le t<e)\,
-\I(\ell_{j,h-1}\le t-s<\ell_{jh})$, where $\ell_{j,0}=0$ and the last
+its exposure indicator is $D_{ijrh}(t)=\mathrm{I}(s\le t<e)\,
+\mathrm{I}(\ell_{j,h-1}\le t-s<\ell_{jh})$, where $\ell_{j,0}=0$ and the last
 upper bound is infinite. The endpoint rules on page~\pageref{sec:history}
 specify equality at observation boundaries.
 
 \subsection*{From an equation to a Stata coefficient}
-\begin{tabularx}{\linewidth}{@{}lY@{}}
-\toprule
-Stata coefficient & Meaning in an example with two hazards\\ \midrule
-\st{[hazard1]_cons} & $\mu_1$, the reference log rate per time unit.\\
-\st{[hazard1]age} & First-band slope for age when \st{c.age} enters both \st{x1()} and \st{durint1()}.\\
-\st{[dur1_2]_cons} & $\lambda_{12}$, the second band's log rate difference from the first at $z=0$.\\
-\st{[dur1_2]age} & Change in the age slope in band 2.
-Use the sum of this coefficient and \st{[hazard1]age} for that band's slope.\\
-\st{[cal2020q2_2]_cons} & Hazard 2's log rate difference for 2020 Q2 relative to its first calendar quarter.\\
-\st{[post1_2_3]_cons} & $\delta_{123}$, the third lag-band effect of the second trigger on hazard 1.\\
-\bottomrule
-\end{tabularx}
+\begin{description}
+\item[{\texttt{[hazard1]\_cons}}] $\mu_1$, the reference log rate per time unit.
+\item[{\texttt{[hazard1]age}}] First-band slope for age when \texttt{c.age} enters both \texttt{x1()} and \texttt{durint1()}.
+\item[{\texttt{[dur1\_2]\_cons}}] $\lambda_{12}$, the second band's log rate difference from the first at $z=0$.
+\item[{\texttt{[dur1\_2]age}}] Change in the age slope in band 2.
+Use the sum of this coefficient and \texttt{[hazard1]age} for that band's slope.
+\item[{\texttt{[cal2020q2\_2]\_cons}}] Hazard 2's log rate difference for 2020 Q2 relative to its first calendar quarter.
+\item[{\texttt{[post1\_2\_3]\_cons}}] $\delta_{123}$, the third lag-band effect of the second trigger on hazard 1.
+\end{description}
 
 \subsection*{Which clock moves?}
-If signup is day zero and the first report is on day 80, \st{duration1(60 150)}
+If signup is day zero and the first report is on day 80, \texttt{duration1(60 150)}
 changes the alert baseline on days 60 and 150. With the report as a trigger,
-\st{shiftcuts1(30)} changes its effect on day 110. A year effect changes on
+\texttt{shiftcuts1(30)} changes its effect on day 110. A year effect changes on
 January 1, which can fall anywhere on either elapsed-time scale. The effect of
 a report in lag band $h$ is $\exp(\delta_{1rh})$ holding these other terms
 and frailty fixed. Two active triggers multiply their rate ratios.
@@ -150,11 +111,10 @@ early may have different exit propensities even before the sanction takes
 effect. This is why a comparison of observed exit rates before and after a
 sanction need not equal $\exp(\delta)$.
 
-\newpage
 \section{Observation, triggers and ties}\label{sec:history}
 Each row supplies a recorded time $y_{ij}\ge0$ and failure indicator $d_{ij}$
 for each hazard. A zero indicator denotes right censoring. A modeled source
-\st{@k} supplies its recorded failure time if $d_{ik}=1$. An external variable
+\texttt{@k} supplies its recorded failure time if $d_{ik}=1$. An external variable
 supplies an elapsed trigger time directly and receives no separate likelihood
 contribution. A missing external start denotes an absent trigger. A negative
 external start places the trigger before time zero, with its lag clock already
@@ -162,17 +122,17 @@ running at entry.
 
 \subsection*{Effective observation windows}
 Let $\mathcal O_j$ contain the modeled sources of hazard $j$ for which
-\st{closed} was omitted. The endpoint and indicator used in the likelihood are
+\texttt{closed} was omitted. The endpoint and indicator used in the likelihood are
 \begin{equation}
  y^*_{ij}=\min\!\left(\{y_{ij}\}\cup
       \{y_{ik}:k\in\mathcal O_j,\ d_{ik}=0\}\right),\qquad
- d^*_{ij}=d_{ij}\I(y^*_{ij}=y_{ij}).
+ d^*_{ij}=d_{ij}\mathrm{I}(y^*_{ij}=y_{ij}).
  \label{eq:risk}
 \end{equation}
 For example, if monitoring for a report ends on day 20 and an alert occurs
 on day 27, the alert contributes survival through day 20 when it depends
 on that report. If reporting eligibility itself ends on day 20 and a later
-eligible report is impossible, \st{closed2} keeps the alert under observation.
+eligible report is impossible, \texttt{closed2} keeps the alert under observation.
 The option refers to the \emph{source} equation. A stop on a trigger effect
 instead defines how long a realized trigger acts. The recorded occurrence
 of a modeled event remains available to other hazards even if its own
@@ -180,7 +140,7 @@ estimation window was shortened by a different source.
 
 \subsection*{At a boundary}
 For exposure, a trigger starting at $s$ and ending at $e$ acts on $[s,e)$.
-Use a dot in \st{shiftstops1(end1 .)} to leave the second trigger open.
+Use a dot in \texttt{shiftstops1(end1 .)} to leave the second trigger open.
 Missing values of a supplied stop also mean open-ended. A finite stop must
 be at least the start. At a failure endpoint the following rules apply.
 \begin{itemize}
@@ -191,7 +151,7 @@ If another trigger starts at that instant and precedes the outcome, the
 arriving trigger takes over from an earlier window ending there. A
 zero-length window can affect an endpoint and adds zero exposure.
 \item Two linked modeled failures at the same time require a supplied order.
-With \st{ties(2 1 3)}, event 2 can affect event 1 at that instant, and both
+With \texttt{ties(2 1 3)}, event 2 can affect event 1 at that instant, and both
 can affect event 3 if those links are specified. A later-ranked event
 cannot affect an earlier-ranked failure on that date.
 \end{itemize}
@@ -205,7 +165,6 @@ event, recurrent spells, and observations known only to fall inside intervals
 require other risk sets or likelihood contributions. Ordering rounded dates is
 a modeling assumption about within-date history.
 
-\newpage
 \section{Likelihood and exposure calculation}\label{sec:lik}
 Write $\theta^0_{ij}(t)$ for equation~\eqref{eq:hazard} at $v_{ij}=0$,
 with the subject's covariates and observed history. Define
@@ -228,8 +187,11 @@ gives the subject likelihood and sample log likelihood
 For example, if a sanction occurs at $t_s$ before an observed exit at $t_u$,
 the bivariate contribution in equation~\eqref{eq:canonical} is
 \[
-  \int\!\!\int f_u(t_u\giv x,v_u,t_s)\,f_s(t_s\giv x,v_s)\,dG(v_u,v_s),
-  \qquad f_j(t)=\theta_j(t)\exp\!\left\{-\int_0^t\theta_j(z)\,dz\right\},
+  \int\!\!\int f_u(t_u\mid x,v_u,t_s)\,f_s(t_s\mid x,v_s)\,dG(v_u,v_s),
+\]
+where each conditional density takes the form
+\[
+  f_j(t)=\theta_j(t)\exp\!\left\{-\int_0^t\theta_j(z)\,dz\right\},
 \]
 with conditioning arguments suppressed in $f_j(t)$. The exit integral splits
 at $t_s$. If sanction observation instead ends at exit without a sanction,
@@ -243,18 +205,19 @@ and the subject fails on day 12. The calendar multiplier becomes 1.5 on day 4
 trigger starts on day 2, multiplies the rate by 2 for three days, then by
 0.5 until it stops on day 8. Take reference frailty and zero other covariates.
 
-\begin{center}\small
+\begin{center}
+\small
 \begin{tabular}{@{}lrrrll@{}}
-\toprule
+\hline
 Days & Calendar & Duration & Trigger & Rate/day & Exposure $\times$ rate\\
-\midrule
+\hline
 $[0,2)$   & 1   & 1 & 1   & 0.0100 & $2(0.0100)=0.0200$\\
 $[2,4)$   & 1   & 1 & 2   & 0.0200 & $2(0.0200)=0.0400$\\
 $[4,5)$   & 1.5 & 1 & 2   & 0.0300 & $1(0.0300)=0.0300$\\
 $[5,8)$   & 1.5 & 1 & 0.5 & 0.0075 & $3(0.0075)=0.0225$\\
 $[8,10)$  & 1.5 & 1 & 1   & 0.0150 & $2(0.0150)=0.0300$\\
 $[10,12)$ & 1.5 & 2 & 1   & 0.0300 & $2(0.0300)=0.0600$\\
-\bottomrule
+\hline
 \end{tabular}
 \end{center}
 Thus $\Theta^0=0.2025$ and the failure contributes $0.03\exp(-0.2025)$.
@@ -266,16 +229,15 @@ The evaluator merges coincident cutpoints inside each risk window and stores
 its positive-width intervals and endpoint separately. Integrated hazards are
 exact sums of width times rate. Repeated combinations of time bands and, when
 applicable, duration-interaction covariates can share a calculation. Baseline
-regressors in \st{x1()}, including factor indicators, remain in each subject's
+regressors in \texttt{x1()}, including factor indicators, remain in each subject's
 linear predictor. Calendar effects do not require a subject-by-period rectangle.
-\newpage
 \section{Mixing probabilities and frailty correlation}\label{sec:mix}
 Each hazard has two support values for the latent log rate, $v_{ja}$ and
 $v_{jb}$. Since $\mu_j$ absorbs the level, the command sets $v_{ja}=0$ and
 estimates $\Delta_j=v_{jb}-v_{ja}$. The second support can have the smaller
 hazard. Label a joint type by a bit vector $m=(m_1,\ldots,m_K)$, so that
 $v_j(m)=m_j\Delta_j$. Its probability $p_m$ is common across subjects.
-Under \st{frailty(joint)}, equation~\eqref{eq:joint} becomes
+Under \texttt{frailty(joint)}, equation~\eqref{eq:joint} becomes
 \begin{equation}
  L_i=\sum_{m\in\{0,1\}^K} p_m\prod_j L_{ij}(m_j\Delta_j),
  \qquad p_m=\frac{\exp(\alpha_m)}{\sum_n\exp(\alpha_n)},\quad
@@ -285,26 +247,31 @@ The evaluator sums on the log scale. Two, three, four and five hazards give
 4, 8, 16 and 32 joint types, respectively. There are $K$ estimated support
 differences and $2^K-1$ free logits before restrictions. The normalization of the last
 cell's logit follows the discrete mixing notation in van Ours and Williams
-(2011, p.~1147). The number of
+\cite[p.~1147]{cannabis}. Their quit spell starts at uptake, whereas the hazards
+in this command share a common origin. The number of
 support values per hazard is fixed in this implementation of discrete UH.
 
 \subsection*{How the labels map to published notation}
 In the sanctions application write $j=1$ for $u$ (exit) and $j=2$ for $s$
-(sanction). The four cells, in the order printed by \st{e(mixing)}, are
-\begin{center}\small
+(sanction). The four cells, in the order printed by \texttt{e(mixing)}, are
+\begin{center}
+\small
 \begin{tabular}{@{}lcccc@{}}
-\toprule
-Stata cell & \st{p00} & \st{p10} & \st{p01} & \st{p11}\\
+\hline
+Stata cell & \texttt{p00} & \texttt{p10} & \texttt{p01} & \texttt{p11}\\
 $(v_u,v_s)$ & $(0,0)$ & $(\Delta_u,0)$ & $(0,\Delta_s)$ & $(\Delta_u,\Delta_s)$\\
-Probability in van den Berg et al. (2004) & $p_1$ & $p_3$ & $p_2$ & $p_4$\\
-\bottomrule
+Probability in \cite{sanctions} & $p_1$ & $p_3$ & $p_2$ & $p_4$\\
+\hline
 \end{tabular}
 \end{center}
-For three hazards the order is \st{p000 p100 p010 p110 p001 p101 p011 p111}.
-The first bit varies fastest. In \st{e(b)}, \st{[p10]_cons} denotes
-$\alpha_{10}=\log(p_{10}/p_{11})$ and \st{[u]_cons}, \st{[v]_cons} denote
+For three hazards, Stata prints the cell shares in the following order.
+\begin{verbatim}
+p000 p100 p010 p110 p001 p101 p011 p111
+\end{verbatim}
+The first bit varies fastest. In \texttt{e(b)}, \texttt{[p10]\_cons} denotes
+$\alpha_{10}=\log(p_{10}/p_{11})$ and \texttt{[u]\_cons}, \texttt{[v]\_cons} denote
 $\Delta_1,\Delta_2$. With three or more hazards the support equations are
-\st{u1}, \st{u2}, etc. A restriction $\alpha_{10}=-30$ gives
+\texttt{u1}, \texttt{u2}, etc. A restriction $\alpha_{10}=-30$ gives
 $p_{10}=e^{-30}p_{11}$, a positive share in exact arithmetic.
 
 \subsection*{Reading the correlation}
@@ -320,16 +287,15 @@ The statistic describes latent propensities. The post-event effect is a
 separate coefficient. A zero support gap or a degenerate marginal distribution
 leaves the correlation undefined.
 
-\st{frailty(independent)} uses $p_m=\prod_j q_j^{m_j}(1-q_j)^{1-m_j}$ and
-equations \st{p1} through \st{pK} for $\log(q_j/(1-q_j))$. The mixture then
-factors into $K$ two-term sums. \st{frailty(none)} sets all $v_{ij}=0$.
+\texttt{frailty(independent)} uses $p_m=\prod_j q_j^{m_j}(1-q_j)^{1-m_j}$ and
+equations \texttt{p1} through \texttt{pK} for $\log(q_j/(1-q_j))$. The mixture then
+factors into $K$ two-term sums. \texttt{frailty(none)} sets all $v_{ij}=0$.
 Both specifications retain any observed event links. With disjoint
 coefficients and no cross-equation restrictions, the no-frailty maximizer
 equals the collection of single-hazard fits on the same effective histories.
 
-\newpage
 \section{Pooled estimation and the EM warm-up}\label{sec:em}
-\st{startmethod(em)} fits the no-frailty hazards on the final estimation sample.
+\texttt{startmethod(em)} fits the no-frailty hazards on the final estimation sample.
 Let $\widehat\Theta^{P}_{ij}$ denote each subject's cumulative hazard from
 that fit. Keep baseline covariate slopes, duration terms, calendar effects
 and trigger effects at their pooled estimates. For hazard $j$, let $a_j$
@@ -348,7 +314,7 @@ After dropping a term common to all types, calculate
  \label{eq:estep}
 \end{align}
 These posterior probabilities are subject-specific. The entries of
-\st{e(mixing)} are the estimated population shares $p_m$.
+\texttt{e(mixing)} are the estimated population shares $p_m$.
 
 \subsection*{M-step}
 For $b\in\{0,1\}$, let $w_{ijb}=\sum_{m:m_j=b}\tau_{im}$. When the
@@ -378,15 +344,14 @@ Initial intercepts are centered for the starting mixture. Before projection
 the adjustment is $-\log\sum_m p_m e^{m_j\Delta_j}$. If restrictions affect
 the warm parameters, candidate gap signs are screened on evenly spaced
 estimation rows. Each EM update uses the whole sample. The algorithm retains
-finite updates with nondecreasing observed likelihood, up to \st{emsteps()}
-(default 20). All starts share the pooled fit. The final \st{mlad} optimization
+finite updates with nondecreasing observed likelihood, up to \texttt{emsteps()}
+(default 20). All starts share the pooled fit. The final \texttt{mlad} optimization
 releases the frozen slopes and estimates all parameters subject to the original
 constraints. The reported covariance comes from that final model.
 
-\newpage
 \section{Optimization and inference}\label{sec:infer}
-\st{mlad} supplies the likelihood and its JAX derivatives to Stata's
-maximizer. With \st{frailty(none)} the log likelihood is additive across
+\texttt{mlad} supplies the likelihood and its JAX derivatives to Stata's
+maximizer. With \texttt{frailty(none)} the log likelihood is additive across
 hazards, so its unrestricted Hessian is assembled from hazard-specific AD
 blocks. The joint mixture uses the derivatives of the log of the sum in
 equation~\eqref{eq:mix}.
@@ -396,16 +361,16 @@ The default method seeds each reference log rate from observed failures divided
 by effective follow-up and adjusts the intercept for the initial frailty
 distribution. Mixture starts vary support gaps and, under joint frailty, cell
 odds. Standard mixtures use three deterministic starts. A pooled fit, a
-user-supplied \st{from(B)}, or the EM method defaults to one. Multiple
+user-supplied \texttt{from(B)}, or the EM method defaults to one. Multiple
 automatic mixture starts are compared on their final likelihood, giving
 priority to converged fits. If a candidate returns without convergence and no
 converged fit is available, the command can return the best available
-iterate. Inspect \st{e(converged)} and \st{e(starts)}.
+iterate. Inspect \texttt{e(converged)} and \texttt{e(starts)}.
 
-For a named restart, save \st{matrix B = e(b)} and add \st{from(B)} to the
+For a named restart, save \texttt{matrix B = e(b)} and add \texttt{from(B)} to the
 same specification. To impose fixed cell odds on a two-hazard joint fit,
-define \st{constraint define 1 [p10]_cons = -30} and supply
-\st{constraints(1)}. A restriction on \st{[u]_cons} instead fixes a
+define \texttt{constraint define 1 [p10]\_cons = -30} and supply
+\texttt{constraints(1)}. A restriction on \texttt{[u]\_cons} instead fixes a
 log-rate difference between supports. Restarting from different gaps or
 weights can reveal local maxima. Near-empty cells and nearly coincident
 supports can make the Hessian poorly conditioned.
@@ -417,14 +382,14 @@ case $T$ is the identity. At the final estimates write $s_i=\partial\log
 L_i/\partial\xi$ and $J=-\partial^2\ell/\partial\xi\,\partial\xi'$.
 The observed-information covariance is $TJ^{-1}T'$. For $M$ independent
 sampling units with scores $S_g=\sum_{i\in g}s_i$, the direct-score
-sandwich in the \st{mlad} fork is
+sandwich in the \texttt{mlad} fork is
 \begin{equation}
  \widehat V=TJ^{-1}\left[\frac{M}{M-1}
             \sum_{g=1}^M S_g S_g'\right]J^{-1}T'.
  \label{eq:vce}
 \end{equation}
-With \st{vce(robust)}, each subject is a unit and $M=N$. With
-\st{vce(cluster firm)}, $M$ is the number of firms with observations in the
+With \texttt{vce(robust)}, each subject is a unit and $M=N$. With
+\texttt{vce(cluster firm)}, $M$ is the number of firms with observations in the
 estimation sample. Scores are added within firm before the outer product.
 Even for a pooled fit, the sandwich can therefore have cross-equation
 covariances. Cluster inference requires at least two observed clusters.
@@ -441,75 +406,72 @@ Inspect the estimated shares, support gaps, post-event coefficients and their
 standard errors together. Conventional Wald approximations can be unreliable
 at a mixture boundary.
 
-\newpage
 \section{Stata option reference}\label{sec:opts}
-\begin{lstlisting}
-toehaz time1 time2 [time3 ... timeK] [if] [in], failures(d1 d2 ... dK)
-\end{lstlisting}
+{\small
+\begin{verbatim}
+toehaz time1 time2 [time3 ... timeK] [if] [in], ///
+    failures(d1 d2 ... dK)
+\end{verbatim}
+}
 Square brackets mark optional syntax. In the table $j$ stands for the
-hazard number, as in \st{duration2(30 90)}. Stata factor variables and
+hazard number, as in \texttt{duration2(30 90)}. Stata factor variables and
 interactions are allowed in covariate lists.
 
-\begingroup\small\renewcommand{\arraystretch}{1.2}
-\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{.31\linewidth}Y@{}}
-\toprule
-Option & Argument, default and effect\\ \midrule
-\st{failures()}, \st{id()} & One 0/1 failure per time, in matching order.
-The optional ID must uniquely identify estimation rows.\\
-\st{x}$j$\st{()} & Subject-level regressors for one hazard. An intercept
-is included. An empty list gives an intercept-only baseline predictor.\\
-\st{duration}$j$\st{()} & Increasing positive elapsed-time cuts. Omission
-gives one baseline duration band. Stata creates the later-band equations.\\
-\st{durint}$j$\st{()} & Interact the listed variables with each later
+\begin{description}
+\item[{\texttt{failures()}, \texttt{id()}}] One 0/1 failure per time, in matching order.
+The optional ID must uniquely identify estimation rows.
+\item[{\texttt{x}$j$\texttt{()}}] Subject-level regressors for one hazard. An intercept
+is included. An empty list gives an intercept-only baseline predictor.
+\item[{\texttt{duration}$j$\texttt{()}}] Increasing positive elapsed-time cuts. Omission
+gives one baseline duration band. Stata creates the later-band equations.
+\item[{\texttt{durint}$j$\texttt{()}}] Interact the listed variables with each later
 duration band. Requires duration cuts. Include their main effects in
-\st{x}$j$\st{()} when a first-band slope is desired.\\
-\st{origin()}, \st{calendar()} & Supply together. Origin is the Stata daily
-date corresponding to elapsed time zero. Use \st{year}, \st{quarter}, or
-\st{month} and measure elapsed times and cuts in days.\\
-\st{shift}$j$\st{()} & Ordered list of \st{@k} or numeric trigger-time
-variables. Use \st{none} alone to suppress shifts. Two hazards default to
-\st{other} in both directions. Three to five default to \st{none}. Self-links
-and duplicate triggers are disallowed.\\
-\st{shiftcuts}$j$\st{()} & Increasing positive lags since a trigger.
-Defaults to one post-trigger band. A list of cuts requires a trigger.\\
-\st{shiftstops}$j$\st{()}, \st{closed}$j$ & One elapsed stop variable or
-dot per trigger if stops are supplied. \st{closed}$j$ declares censored
-modeled source $j$ closed to future eligible events.\\
-\st{ties()} & A permutation such as \st{2 1 3}, or one integer rank variable
-per hazard. Smaller rank is earlier. With two hazards also use \st{first},
-\st{second}, or a single variable giving event 1's rank (1 or 2). A linked
-pair of same-time failures needs an explicit order.\\
-\st{frailty()} & \st{joint} (default), \st{independent}, or \st{none}.\\
-\st{startmethod()}, \st{emsteps()} & \st{default} or \st{em}. EM requires a
-mixture with automatic starts. Its positive step limit defaults to 20.\\
-\st{starts()}, \st{from()} & Number of automatic trials or a named starting
-matrix for one fit. \st{from()} and \st{startmethod(em)} are mutually exclusive.\\
-\st{constraints()} & Numbers of linear restrictions defined by Stata's
-\st{constraint define}. Use equation and coefficient names.\\
-\st{iterate()}, \st{trace}, \st{nolog} & Positive limit, default 200 for
+\texttt{x}$j$\texttt{()} when a first-band slope is desired.
+\item[{\texttt{origin()}, \texttt{calendar()}}] Supply together. Origin is the Stata daily
+date corresponding to elapsed time zero. Use \texttt{year}, \texttt{quarter}, or
+\texttt{month} and measure elapsed times and cuts in days.
+\item[{\texttt{shift}$j$\texttt{()}}] Ordered list of \texttt{@k} or numeric trigger-time
+variables. Use \texttt{none} alone to suppress shifts. Two hazards default to
+\texttt{other} in both directions. Three to five default to \texttt{none}. Self-links
+and duplicate triggers are disallowed.
+\item[{\texttt{shiftcuts}$j$\texttt{()}}] Increasing positive lags since a trigger.
+Defaults to one post-trigger band. A list of cuts requires a trigger.
+\item[{\texttt{shiftstops}$j$\texttt{()}, \texttt{closed}$j$}] One elapsed stop variable or
+dot per trigger if stops are supplied. \texttt{closed}$j$ declares censored
+modeled source $j$ closed to future eligible events.
+\item[{\texttt{ties()}}] A permutation such as \texttt{2 1 3}, or one integer rank variable
+per hazard. Smaller rank is earlier. With two hazards also use \texttt{first},
+\texttt{second}, or a single variable giving event 1's rank (1 or 2). A linked
+pair of same-time failures needs an explicit order.
+\item[{\texttt{frailty()}}] \texttt{joint} (default), \texttt{independent}, or \texttt{none}.
+\item[{\texttt{startmethod()}, \texttt{emsteps()}}] \texttt{default} or \texttt{em}. EM requires a
+mixture with automatic starts. Its positive step limit defaults to 20.
+\item[{\texttt{starts()}, \texttt{from()}}] Number of automatic trials or a named starting
+matrix for one fit. \texttt{from()} and \texttt{startmethod(em)} are mutually exclusive.
+\item[{\texttt{constraints()}}] List the numbers of restrictions created with
+\texttt{constraint define}. Use equation and coefficient names.
+\item[{\texttt{iterate()}, \texttt{trace}, \texttt{nolog}}] Positive limit, default 200 for
 each final fit and also for the EM preliminary pooled fit. The default log
-shows likelihoods. \st{trace} adds coefficients and \st{nolog} hides iterations.\\
-\st{vce()}, \st{level()} & \st{oim} (default), \st{robust}, or
-\st{cluster} followed by a group variable inside parentheses. \st{level()}
-sets the displayed confidence level (Stata's configured level by default).\\
-\bottomrule
-\end{tabularx}
-\endgroup
+shows likelihoods. \texttt{trace} adds coefficients and \texttt{nolog} hides iterations.
+\item[{\texttt{vce()}, \texttt{level()}}] \texttt{oim} (default), \texttt{robust}, or
+\texttt{cluster} followed by a group variable inside parentheses. \texttt{level()}
+sets the displayed confidence level (Stata's configured level by default).
+\end{description}
 
-\newpage
 \section{Worked fits and stored results}\label{sec:results}
 Both example do-files in the repository generate their data from fixed random
 seeds. They clear the dataset when they begin. Use Stata 16.1 or later with
 a configured Python environment containing JAX, NumPy and SciPy, together
-with the \href{https://github.com/jakuboc/mlad}{\st{mlad} fork}.
+with the \texttt{mlad} fork.
 The fork's direct subject scores support robust and clustered inference.
-Installation commands appear in the \href{\repo}{README}.
+Installation commands appear in the README at \texttt{github.com/jakuboc/toehaz}.
 
 \subsection*{Two hazards with reciprocal effects}
-In \st{toehaz_example.do}, 4,500 simulated accounts are followed for 270 days
+In \texttt{toehaz\_example.do}, 4,500 simulated accounts are followed for 270 days
 from signup. The first alert may change the report rate and the first report
 may change the alert rate. With the generated variables in memory, run
-\begin{lstlisting}
+{\small
+\begin{verbatim}
 toehaz t_alert t_report, failures(d_alert d_report) id(id) ///
     x1(i.team) x2(i.team) origin(signup) calendar(year) ///
     duration1(60 150) duration2(90) ///
@@ -518,7 +480,8 @@ toehaz t_alert t_report, failures(d_alert d_report) id(id) ///
 
 lincom [post1_1_1]_cons, eform
 lincom [post1_1_2]_cons, eform
-\end{lstlisting}
+\end{verbatim}
+}
 The first contrast estimates the alert rate ratio during the first 30 days
 after a report. The second uses the period from day 30 onward. In the
 supplied simulation these ratios are 2.00 and 1.20. Version 0.5.0 gives
@@ -526,11 +489,12 @@ supplied simulation these ratios are 2.00 and 1.20. Version 0.5.0 gives
 Each contrast uses the pre-report rate as its reference.
 
 \subsection*{Three clocks starting at signup}
-In \st{toehaz_three_example.do}, 3,500 accounts are grouped into
+In \texttt{toehaz\_three\_example.do}, 3,500 accounts are grouped into
 350 organizations. Invitation can change activation, and invitation and
 activation can each change reporting. Activation is possible before an
 invitation. With the second example's data in memory, run
-\begin{lstlisting}
+{\small
+\begin{verbatim}
 toehaz t_invite t_activate t_report, ///
     failures(d_invite d_activate d_report) id(id) ///
     shift2(@1) shift3(@1 @2) frailty(joint) ///
@@ -540,58 +504,89 @@ lincom [post3_1_1]_cons, eform
 lincom [post3_2_1]_cons, eform
 matrix list e(mixing)
 matrix list e(correlation)
-\end{lstlisting}
+\end{verbatim}
+}
 The estimated reporting multipliers for invitation and activation are 1.607
 and 2.001. The corresponding simulated values are 1.5 and 2.0. The final
 log likelihood is $-47{,}633.79616$. To try the pooled warm-up, replace
-\st{starts(3)} with \st{startmethod(em)} and inspect \st{e(em_history)}.
+\texttt{starts(3)} with \texttt{startmethod(em)} and inspect \texttt{e(em\_history)}.
 
-\newpage
 \subsection*{What Stata returns}
-\begingroup\small\renewcommand{\arraystretch}{1.2}
-\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{.38\linewidth}Y@{}}
-\toprule
-Result & Interpretation\\ \midrule
-\st{e(b)}, \st{e(V)}, \st{e(ll)} & Estimated coefficients, requested covariance and log likelihood for the selected run.\\
-\st{e(N)}, \st{e(sample)}, \st{e(converged)} & Subject count, estimation sample and final convergence indicator.\\
-\st{e(starts)} & One row per trial with \st{ll}, \st{converged}, and \st{rc}.\\
-\st{e(pooled_ll)}, \st{e(emsteps)}, \st{e(em_history)} & For EM starts, pooled log likelihood, requested limit, and one row per trial with \st{ll_initial}, \st{ll_warm}, and accepted \st{steps}. Both history likelihoods use the full mixture.\\
-\st{e(mixing)}, \st{e(correlation)}, \st{e(rho)} & For mixture fits, the joint cell shares and the $K$ by $K$ correlation matrix. The two-hazard fit also returns scalar \st{e(rho)}.\\
-\st{e(events1)}, \st{e(shortened1)}, \st{e(segments1)} & Effective failures, subjects whose risk window was shortened, and positive-width exposure intervals for hazard 1. These results extend through hazard $K$.\\
-\st{e(V_modelbased)}, \st{e(N_clust)}, \st{e(clustvar)} & Model-based covariance with direct sandwich inference. Clustered fits also record the group count and identifier.\\
-\st{e(hazards)}, \st{e(frailty)}, \st{e(startmethod)}, \st{e(cmdline)} & Number of hazards, frailty and start choices, and original call. \st{ereturn list} also shows the time, failure, calendar, tie and numbered specification settings.\\
-\bottomrule
-\end{tabularx}
-\endgroup
+\begin{description}
+\item[Estimates.] \texttt{e(b)} gives the coefficients, \texttt{e(V)} their
+covariance, and \texttt{e(ll)} the maximized log likelihood or the value at
+the selected iterate.
+\item[Sample.] Identify the estimation rows with \texttt{e(sample)} and their
+number with \texttt{e(N)}. The flag \texttt{e(converged)} equals one if the
+selected run converged.
+\item[Starts.] Each row of \texttt{e(starts)} reports a trial's log likelihood
+(\texttt{ll}), convergence flag (\texttt{converged}), and return code
+(\texttt{rc}).
+\item[EM warm-up.] \texttt{e(pooled\_ll)} is the preliminary log likelihood.
+The requested update limit is \texttt{e(emsteps)}. For each trial,
+\texttt{e(em\_history)} reports the mixture likelihood on the log scale
+before and after EM (\texttt{ll\_initial} and \texttt{ll\_warm}), and the
+number of accepted updates (\texttt{steps}).
+\item[Frailty.] \texttt{e(mixing)} gives joint cell shares and
+\texttt{e(correlation)} gives pairwise frailty correlations. A two-hazard
+mixture also returns the scalar \texttt{e(rho)}.
+\item[Follow-up.] The number of effective failures in hazard 1 is given by
+\texttt{e(events1)}. For this hazard, \texttt{e(shortened1)} counts subjects
+whose follow-up was shortened and
+\texttt{e(segments1)} counts positive-width exposure intervals. Replace
+the suffix 1 by the hazard number for the other equations.
+\item[Inference.] \texttt{e(V\_modelbased)} retains the model-based covariance
+with direct sandwich inference. Clustered fits also record the number of
+groups in \texttt{e(N\_clust)} and their identifier in \texttt{e(clustvar)}.
+\item[Specification.] \texttt{e(hazards)} gives the number of hazards.
+\texttt{e(frailty)} and \texttt{e(startmethod)} record the model and
+initialization choices. \texttt{e(cmdline)} preserves the original call.
+Use \texttt{ereturn list} to inspect the time, failure, calendar, tie,
+and numbered options.
+\end{description}
 
 \subsection*{Sample and band checks}
-The command applies \st{if}/\st{in} and excludes rows with missing durations,
+The command applies \texttt{if}/\texttt{in} and excludes rows with missing durations,
 indicators, required covariates, origin or specified subject or cluster ID.
 It requires failures and positive exposure in every hazard. For each
 duration, calendar or trigger grid, each band, including its reference, needs
 observed exposure and failures. If a band fails the check, inspect the
 effective risk window and counts before combining neighboring bands.
 
-\subsection*{References and source files}\phantomsection\label{sec:refs}
-{\small\setlength{\parskip}{3pt}
+
+\subsection*{Implementation files}
+The wrapper \texttt{toehaz.ado} passes the data to the likelihood evaluator
+in \texttt{toehaz\_ll.py}. The files \texttt{toehaz\_em.py} and
+\texttt{toehaz\_em\_setup.py} implement the warm-up. The \texttt{tests/}
+directory includes checks of the likelihood, event ordering, and constrained
+starting values.
+
+\begin{thebibliography}{9}
+
+\bibitem{abbring}
 Abbring, J. H., and G. J. van den Berg (2003).
 The Nonparametric Identification of Treatment Effects in Duration Models.
-\emph{Econometrica} 71(5), 1491--1517. \href{https://doi.org/10.1111/1468-0262.00456}{DOI}.\par
-Heckman, J., and B. Singer (1984). A Method for Minimizing the Impact of
-Distributional Assumptions in Econometric Models for Duration Data.
-\emph{Econometrica} 52(2), 271--320. \href{https://doi.org/10.2307/1911491}{DOI}.\par
+\emph{Econometrica} 71(5), 1491--1517.
+DOI: \texttt{10.1111/1468-0262.00456}.
+
+\bibitem{heckman}
+Heckman, J., and B. Singer (1984).
+A Method for Minimizing the Impact of Distributional Assumptions in
+Econometric Models for Duration Data.
+\emph{Econometrica} 52(2), 271--320.
+DOI: \texttt{10.2307/1911491}.
+
+\bibitem{sanctions}
 van den Berg, G. J., B. van der Klaauw, and J. C. van Ours (2004).
 Punitive Sanctions and the Transition Rate from Welfare to Work.
 \emph{Journal of Labor Economics} 22(1), 211--241.
-\href{https://doi.org/10.1086/380408}{DOI}.\par
-van Ours, J. C., and J. Williams (2011). Cannabis Use and Mental Health Problems.
+DOI: \texttt{10.1086/380408}.
+
+\bibitem{cannabis}
+van Ours, J. C., and J. Williams (2011).
+Cannabis Use and Mental Health Problems.
 \emph{Journal of Applied Econometrics} 26(7), 1137--1156.
-Their equations (1), (2) and (5) give the transition rate, conditional
-density and integration over a discrete $G$. Their quit process starts at
-uptake and their mental-health equation has a different outcome type.
-\href{https://doi.org/10.1002/jae.1182}{DOI}.\par}
-{\small\href{\repo/blob/v0.5.0/toehaz.ado}{Stata wrapper and constraints}
-\enspace$\cdot$\enspace\href{\repo/blob/v0.5.0/toehaz_ll.py}{Likelihood evaluator}
-\enspace$\cdot$\enspace\href{\repo/blob/v0.5.0/toehaz_em.py}{EM updates}
-\enspace$\cdot$\enspace\href{\repo/tree/v0.5.0/tests}{Verification cases}}
+DOI: \texttt{10.1002/jae.1182}.
+
+\end{thebibliography}
 \end{document}
