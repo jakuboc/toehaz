@@ -1,4 +1,4 @@
-*! 0.4.0 Codex 03dec2026
+*! version 0.5.0 07dec2026
 program define toehaz, eclass
         version 16.1
 
@@ -26,6 +26,7 @@ program define toehaz, eclass
                 [ID(varname) `indexed' ORigin(varname numeric) ///
                 CALendar(string) TIES(string) FRAILty(string) ///
                 VCE(string) STARTS(integer 0) ITERate(integer 200) ///
+                STARTMethod(string) EMSteps(numlist integer >0 max=1) ///
                 FROM(name) Constraints(numlist integer >0) TRACE NOLOG ///
                 Level(cilevel)]
 
@@ -107,9 +108,30 @@ program define toehaz, eclass
         if `starts' < 0 | `iterate' < 1 {
                 error 198
         }
+        if "`startmethod'" == "" {
+                local startmethod default
+        }
+        if !inlist("`startmethod'", "default", "em") {
+                display as error "Use startmethod(default) or startmethod(em)."
+                exit 198
+        }
+        if "`startmethod'" == "em" {
+                if "`frailty'" == "none" | "`from'" != "" {
+                        display as error "startmethod(em) requires a " ///
+                                "frailty model with automatic starting values."
+                        exit 198
+                }
+                if "`emsteps'" == "" {
+                        local emsteps 20
+                }
+        }
+        else if "`emsteps'" != "" {
+                display as error "emsteps() requires startmethod(em)."
+                exit 198
+        }
         if !`starts' {
                 local starts = cond("`frailty'" == "none" | ///
-                        "`from'" != "", 1, 3)
+                        "`from'" != "" | "`startmethod'" == "em", 1, 3)
         }
         if `starts' > 1 & ("`frailty'" == "none" | ///
                 "`from'" != "") {
@@ -384,6 +406,7 @@ program define toehaz, eclass
                         local mkeys `mkeys' `key'`j'
                 }
         }
+        local pooleqs `eqs'
         if "`frailty'" != "none" {
                 forvalues j = 1/`hazards' {
                         local support u`j'
@@ -391,6 +414,7 @@ program define toehaz, eclass
                                 local support = cond(`j' == 1, "u", "v")
                         }
                         local eqs `eqs' (`support':)
+                        local mixnames `mixnames' `support'
                 }
                 if "`frailty'" == "joint" {
                         mata: st_local("cells", ///
@@ -399,11 +423,13 @@ program define toehaz, eclass
                         local free : list cells - reference
                         foreach cell of local free {
                                 local eqs `eqs' (`cell':)
+                                local mixnames `mixnames' `cell'
                         }
                 }
                 else {
                         forvalues j = 1/`hazards' {
                                 local eqs `eqs' (p`j':)
+                                local mixnames `mixnames' p`j'
                         }
                 }
         }
@@ -415,6 +441,13 @@ program define toehaz, eclass
         }
         if "`constraints'" != "" {
                 local constraintsopt constraints(`constraints')
+        }
+
+        if "`startmethod'" == "em" {
+                tempname previous
+                _estimates hold `previous', restore nullok
+                local emopt emsteps(`emsteps') pooleqs(`pooleqs') ///
+                        mixnames(`mixnames')
         }
 
         * Make modules discoverable when using a checkout via adopath.
@@ -430,11 +463,15 @@ program define toehaz, eclass
                 _toehaz_run `eqs' if `touse', other(`extra') ///
                         names(`keys') `matopt' hazards(`hazards') ///
                         frailty(`frailty') vce(`vcetype') `clusteropt' ///
-                        starts(`starts') ///
+                        starts(`starts') `emopt' ///
                         iterate(`iterate') rates(`rates') ///
                         `fromopt' `constraintsopt' `trace' `nolog'
         }
         local rc = _rc
+        if "`startmethod'" == "em" {
+                python: "toehaz_em_setup" in sys.modules and ///
+                        sys.modules["toehaz_em_setup"].clear()
+        }
         python: sys.path[:] = _toehaz_oldpath
         if `rc' {
                 exit `rc'
@@ -452,6 +489,7 @@ program define toehaz, eclass
         }
         ereturn scalar hazards = `hazards'
         ereturn local frailty "`frailty'"
+        ereturn local startmethod "`startmethod'"
         ereturn local calendar "`calendar'"
         ereturn local origin "`origin'"
         ereturn local ties "`ties'"
@@ -460,6 +498,9 @@ program define toehaz, eclass
         ereturn local cmdline `"`cmdline'"'
         ereturn local cmd toehaz
         _toehaz_display, level(`level')
+        if "`startmethod'" == "em" {
+                _estimates unhold `previous', not
+        }
 end
 
 program define _toehaz_run, eclass
@@ -468,8 +509,10 @@ program define _toehaz_run, eclass
                 HAZards(integer) FRAILty(string) VCE(string) ///
                 STARTS(integer) ITERate(integer) RATES(numlist) ///
                 [MATrices(string) MATNames(string) FROM(name) ///
-                Constraints(numlist) CLuster(varname) TRACE NOLOG]
+                Constraints(numlist) CLuster(varname) TRACE NOLOG ///
+                EMSteps(integer 0) POOLEQS(string) MIXNames(namelist)]
 
+        python: from sfi import Macro
         tempname init best history probability correlation
         matrix `history' = J(`starts', 3, .)
         matrix colnames `history' = ll converged rc
@@ -492,8 +535,75 @@ program define _toehaz_run, eclass
         }
 
         local show = cond(c(noisily), "noisily", "quietly")
+        if `emsteps' {
+                tempname poolinit pooled tail template omit emhistory
+                local nmix : word count `mixnames'
+
+                if "`constraints'" != "" {
+                        tempname cns poolcns
+                        _toehaz_em_constraints `anything' `if', ///
+                                constraints(`constraints') nmix(`nmix') ///
+                                full(`cns') pooled(`poolcns')
+                        capture confirm matrix `poolcns'
+                        if !_rc {
+                                local poolrestrict constraints(`poolcns')
+                        }
+                }
+
+                if "`nolog'" == "" {
+                        display as text "Pooled fit for EM starting values"
+                }
+                mata: _toehaz_start("`poolinit'", `hazards', "none", 1)
+                quietly mlad `pooleqs' `if', llfile(toehaz_ll) ///
+                        pysetup(toehaz_em_setup) mlmethod(d2) adtype(revfwd) ///
+                        pyhessian search(off) init(`poolinit') ///
+                        iterate(`iterate') othervars(`other') ///
+                        othervarnames(`names') `grid' `poolrestrict' nolog
+                if !e(converged) {
+                        display as error "The pooled fit for EM starting " ///
+                                "values did not converge."
+                        exit 430
+                }
+                local pooled_ll = e(ll)
+                matrix `pooled' = e(b)
+                quietly _ms_omit_info `pooled'
+                matrix `omit' = r(omit)
+                matrix `tail' = J(1, `nmix', 0)
+                foreach eq of local mixnames {
+                        local labels `labels' `eq':_cons
+                }
+                matrix colnames `tail' = `labels'
+                local labels
+                matrix `template' = `pooled', `tail'
+                python: import toehaz_em_setup
+                python: toehaz_em_setup.prepare(Macro.getLocal("template"), ///
+                        Macro.getLocal("omit"), Macro.getLocal("cns"), ///
+                        int(Macro.getLocal("hazards")), Macro.getLocal("frailty"), ///
+                        float(Macro.getLocal("pooled_ll")))
+
+                matrix `emhistory' = J(`starts', 3, .)
+                matrix colnames `emhistory' = ll_initial ll_warm steps
+        }
+
         forvalues i = 1/`starts' {
-                if "`from'" == "" {
+                if `emsteps' {
+                        local initial `init'
+                        matrix `initial' = `template'
+                        python: toehaz_em_setup.candidate( ///
+                                Macro.getLocal("initial"), ///
+                                int(Macro.getLocal("i")), ///
+                                int(Macro.getLocal("emsteps")))
+                        matrix `emhistory'[`i', 1] = ///
+                                (`em_before', `em_after', `em_used')
+                        if "`nolog'" == "" {
+                                display as text "EM start `i': " ///
+                                        as result %14.5f `em_before' ///
+                                        as text " to " as result ///
+                                        %14.5f `em_after' as text ///
+                                        " in `em_used' updates"
+                        }
+                }
+                else if "`from'" == "" {
                         mata: _toehaz_start("`init'", `hazards', ///
                                 "`frailty'", `i')
                         local initial `init'
@@ -544,6 +654,11 @@ program define _toehaz_run, eclass
                 ereturn scalar segments`j' = `count'
         }
         ereturn matrix starts = `history'
+        if `emsteps' {
+                ereturn scalar emsteps = `emsteps'
+                ereturn scalar pooled_ll = `pooled_ll'
+                ereturn matrix em_history = `emhistory'
+        }
         if "`frailty'" != "none" {
                 mata: _toehaz_mixing(`hazards', "`frailty'", ///
                         "`probability'", "`correlation'")
@@ -562,6 +677,31 @@ program define _toehaz_run, eclass
                 ereturn matrix mixing = `probability'
                 ereturn matrix correlation = `correlation'
         }
+end
+
+program define _toehaz_em_constraints, eclass
+        version 16.1
+        syntax anything [if], Constraints(numlist) NMIX(integer) ///
+                FULL(name) POOLED(name)
+        tempname b0 V omitted
+
+        * Ask ml for its expanded coefficient stripe, including omitted terms.
+        quietly ml model d2 mlad_ll `anything' `if', nopreserve
+        capture mata: Mopt_get_b0()
+        local rc = _rc
+        quietly ml clear
+        if `rc' {
+                exit `rc'
+        }
+
+        quietly _ms_omit_info `b0'
+        matrix `omitted' = r(omit)
+        matrix `V' = `b0'' * `b0'
+        ereturn post `b0' `V'
+        matrix makeCns `constraints'
+        matrix `full' = get(Cns)
+        mata: _toehaz_pool_constraints("`full'", "`pooled'", ///
+                "`omitted'", `nmix')
 end
 
 program define _toehaz_display
@@ -595,6 +735,72 @@ end
 
 version 16.1
 mata:
+void _toehaz_thin_svd(real matrix A, U, real colvector singular,
+        real matrix Vt)
+{
+        real matrix left, right
+
+        if (rows(A) >= cols(A)) svd(A, U, singular, Vt)
+        else {
+                svd(A', left, singular, right)
+                U = right'
+                Vt = left'
+        }
+}
+
+void _toehaz_pool_constraints(string scalar full, string scalar destination,
+        string scalar omitted, real scalar nmix)
+{
+        real scalar k, r, tolerance, rhs_tolerance
+        real colvector singular, rhs, fitted, scale
+        real rowvector omit
+        real matrix C, S, M, U, Vt
+        string matrix stripe
+
+        C = st_matrix(full)
+        omit = st_matrix(omitted)
+        C[,1..cols(omit)] = C[,1..cols(omit)] :* (1 :- omit)
+        k = cols(C) - nmix - 1
+        scale = rowmax(abs(C[,1..cols(omit)]))
+        C = C :/ (scale + (scale :== 0))
+        S = C[,1..k]
+        M = C[,(k+1)..(k+nmix)]
+        rhs = C[,cols(C)]
+        tolerance = epsilon(1) * max((rows(C), cols(C))) *
+                sqrt(sum(C[,1..cols(omit)]:^2))
+        rhs_tolerance = max((tolerance, epsilon(1))) * max((1, norm(rhs)))
+
+        /* If C imposes A*b + M*m = rhs, only linear combinations of
+           rows annihilating M constrain the pooled coefficients b. */
+        _toehaz_thin_svd(M, U, singular, Vt)
+        r = sum(singular :> tolerance)
+        if (r == rows(C)) return
+        if (r) {
+                U = U[,1..r]
+                S = S - U * (U' * S)
+                rhs = rhs - U * (U' * rhs)
+        }
+
+        /* Remove dependent rows, including cancellation from the first
+           projection. Reject a nonzero rhs in the remaining null space. */
+        _toehaz_thin_svd(S, U, singular, Vt)
+        r = sum(singular :> tolerance)
+        if (r) {
+                U = U[,1..r]
+                fitted = U' * rhs
+                rhs = rhs - U * fitted
+        }
+        if (max(abs(rhs)) > rhs_tolerance) {
+                _error(412, "Constraints are inconsistent with the model.")
+        }
+        if (!r) return
+
+        S = Vt[1..r,] :* (1 :- omit[1..k])
+        st_matrix(destination, (S, fitted :/ singular[1..r]))
+        stripe = st_matrixcolstripe(full)
+        st_matrixcolstripe(destination, (stripe[1..k,] \ stripe[rows(stripe),]))
+}
+
 real matrix _toehaz_cellbits(real scalar hazards)
 {
         real scalar j

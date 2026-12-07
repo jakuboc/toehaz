@@ -67,6 +67,7 @@ The [three-event example](toehaz_three_example.do) simulates these event histori
 - `durint1(team)` lets the effect of account type vary across the alert duration bands. In the example above, `[dur1_2]team` is the change in the team-account log hazard coefficient at day 60 relative to the first band. `durint2()` uses the report hazard's own grid.
 - `vce(cluster organization_id)` groups subject scores by organization for cluster-robust standard errors. Keep `id(id)` for the individual account identifier.
 - `ties(1 2 3)` orders linked same-day events from first to last. Use `ties(rank1 rank2 rank3)` for subject-specific ranks. The two-hazard forms `ties(first)`, `ties(second)`, and `ties(order_var)` also work.
+- `startmethod(em)` fits the pooled hazards once, then updates the hazard intercepts, frailty supports, and mixing probabilities for up to 20 EM steps before full maximum likelihood. It supports joint and independent frailty and honors Stata’s linear constraints. Use `emsteps(#)` to change the limit and `matrix list e(em_history)` to inspect the warm-up. It defaults to one start.
 - `constraints(1 2)` applies numbered Stata linear restrictions. The default iteration log shows the log likelihood. Add `trace` to see the coefficient vector at each iteration, or use `nolog` to suppress the log.
 
 Estimation uses `mlad` with a JAX gradient and Hessian. Both `vce(robust)` and `vce(cluster groupvar)` require a version of `mlad` supporting `scoretype(direct)`, as in the 1.3.0 fork. See `help toehaz` for the full syntax, risk-set rules, and stored results.

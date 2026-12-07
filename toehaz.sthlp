@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 0.4.0 03dec2026}{...}
+{* *! version 0.5.0 07dec2026}{...}
 {title:toehaz}
 
 {pstd}
@@ -22,6 +22,7 @@ log likelihood, automatic gradient, and automatic Hessian.
 {cmd:origin(}{it:datevar}{cmd:)} {cmd:calendar(}{it:unit}{cmd:)}
 {cmd:ties(}{it:order}{cmd:)} {cmd:frailty(}{it:model}{cmd:)}
 {cmd:vce(}{it:vcetype}{cmd:)} {cmd:starts(}{it:#}{cmd:)}
+{cmd:startmethod(}{it:method}{cmd:)} {cmd:emsteps(}{it:#}{cmd:)}
 {cmd:from(}{it:matrix}{cmd:)} {cmd:constraints(}{it:numlist}{cmd:)}
 {cmd:iterate(}{it:#}{cmd:)} {cmd:trace} {cmd:nolog} {cmd:level(}{it:#}{cmd:)}]
 
@@ -203,12 +204,34 @@ study's timing, selection, and censoring assumptions.
 {cmd:starts(#)} tries deterministic initial values and retains the highest
 likelihood among converged runs. If none converges, inspect
 {cmd:e(converged)} before using the best returned iterate. Mixtures default
-to three starts, and {cmd:frailty(none)} uses one. {cmd:from(B)} passes a
+to three starts with {cmd:startmethod(default)}. {cmd:startmethod(em)} and
+{cmd:frailty(none)} default to one. {cmd:from(B)} passes a
 Stata initial-value matrix to {cmd:mlad} and uses one start. Use
 {cmd:matrix B = e(b)} to restart the same specification. {cmd:constraints()}
 passes Stata linear constraints to the generated equations. For example,
 {cmd:constraint define 1 [u]_cons = -30} fixes the second multiplier in
 hazard 1 at exp(-30) when followed by {cmd:constraints(1)}.
+
+{pstd}
+{cmd:startmethod(em)} fits the no-frailty model on the joint estimation
+sample and uses its integrated hazards to initialize a joint or independent
+frailty model. The pooled fit applies the structural restrictions implied by
+{cmd:constraints()}. During EM the covariate, duration, calendar and trigger
+coefficients stay at their pooled values. EM updates the hazard intercepts,
+support shifts and mixing logits within the full set of restrictions. For
+example, fixing {cmd:[p10]_cons} at -30 fixes the odds of cell 10 relative
+to the reference cell at exp(-30) throughout the warm-up and joint fit.
+
+{pstd}
+{cmd:emsteps(#)} sets the maximum number of EM updates per start (default 20).
+The observed log likelihood is checked after each update. When constraints
+involve hazard intercepts, support shifts or cell logits, feasible starting signs are
+screened on evenly spaced estimation rows. EM then uses every subject.
+{cmd:starts(#)} varies the initial separation of the support points and,
+with joint frailty, the initial cell weights. All starts share one pooled fit.
+Finally {cmd:mlad} optimizes the full model with the requested constraints and
+{cmd:vce()}. Use {cmd:from()} for an explicit restart or {cmd:startmethod(em)}
+for automatic pooling and EM. Different starts can reach different maxima.
 
 {pstd}
 By default Stata displays the log likelihood at each optimizer iteration.
@@ -280,7 +303,11 @@ intervals to JAX. Event-time evaluations are kept separately. {cmd:e(mixing)} st
 the 2^K cell shares. {cmd:e(correlation)} stores the K by K matrix
 of frailty correlations. For two-hazard mixture fits, {cmd:e(rho)} also
 stores the scalar pairwise correlation. {cmd:e(starts)} reports log likelihood, convergence, and
-return code by start. {cmd:e(cmdline)} records the specification.
+return code by start. {cmd:e(startmethod)} records the selected starting
+method. With {cmd:startmethod(em)}, {cmd:e(pooled_ll)} is the preliminary
+log likelihood, {cmd:e(emsteps)} the requested limit, and {cmd:e(em_history)}
+reports the full mixture log likelihood before and after EM and the number
+of accepted updates for each start. {cmd:e(cmdline)} records the specification.
 
 {title:Scope}
 
