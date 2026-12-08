@@ -185,10 +185,17 @@ def _prepare_equation(data, j):
 _EQUATIONS = ("first", "second", "third", "fourth", "fifth")
 
 
-def mlad_setup(data):
+def mlad_setup(data, progress=None):
     """Build the interval lists before tracing the likelihood and derivatives."""
-    equations = {name: _prepare_equation(data, j)
-                 for j, name in enumerate(_EQUATIONS, 1) if f"stop{j}" in data}
+    hazards = [(j, name) for j, name in enumerate(_EQUATIONS, 1)
+               if f"stop{j}" in data]
+    equations = {}
+    if progress:
+        progress(0, len(hazards))
+    for completed, (j, name) in enumerate(hazards, 1):
+        equations[name] = _prepare_equation(data, j)
+        if progress:
+            progress(completed, len(hazards))
     support = data.get("supportbits")
     data.clear()
     data.update(equations)
@@ -323,26 +330,35 @@ def _scaled_exposure(exposure, shift):
     return jnp.where(positive, jnp.where(finite, value, jnp.inf), 0.0)
 
 
-def _fitted_hazard(baseline, design, terms, time_design, eq):
-    product = eq.get("baseline_product")
+def _fitted_hazard(baseline, design, terms, time_design, eq, operators=None):
+    if operators is None:
+        operators = (eq.get("baseline_product"), eq.get("exposure_product"))
+    product, integral = operators
     xb = design @ baseline if product is None else product(baseline)
-    return _hazard(xb, terms, time_design, eq, eq.get("exposure_product"))
+    return _hazard(xb, terms, time_design, eq, integral)
+
+
+def _hazard_components(beta, X, M, operators=None):
+    """Return each subject's summed event log rates and exposure by hazard."""
+    equations = _equations(M)
+    start = len(equations)
+    events, exposures = [], []
+    for j, eq in enumerate(equations):
+        stop = start + eq["terms"].size
+        ops = None if operators is None else operators[j]
+        event, exposure = _fitted_hazard(beta[j], X[j+1], beta[start:stop],
+                                         X[start+1:stop+1], eq, ops)
+        events.append(event)
+        exposures.append(exposure)
+        start = stop
+    return sum(events), exposures, start
 
 
 def python_lli(beta, X, wt, M):
     """One weighted joint log-likelihood per subject, in Stata sample order."""
     equations = _equations(M)
     count = len(equations)
-    start = count
-    events, exposures = [], []
-    for j, eq in enumerate(equations):
-        stop = start + eq["terms"].size
-        event, exposure = _fitted_hazard(beta[j], X[j+1], beta[start:stop],
-                                         X[start+1:stop+1], eq)
-        events.append(event)
-        exposures.append(exposure)
-        start = stop
-    event_sum = sum(events)
+    event_sum, exposures, start = _hazard_components(beta, X, M)
     if len(beta) == start:
         return wt.ravel() * (event_sum - sum(exposures))
 

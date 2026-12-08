@@ -6,7 +6,7 @@
 
 \title{Timing-of-events models with \texttt{toehaz}}
 \author{}
-\date{Technical companion to version 0.5.2\\8 December 2026}
+\date{Technical companion to version 0.5.3\\8 December 2026}
 
 \begin{document}
 
@@ -466,6 +466,11 @@ matrix for one fit. \texttt{from()} and \texttt{startmethod(em)} are mutually ex
 \item[{\texttt{iterate()}, \texttt{trace}, \texttt{nolog}}] Positive limit, default 200 for
 each final fit and also for the EM preliminary pooled fit. The default log
 shows likelihoods. \texttt{trace} adds coefficients and \texttt{nolog} hides iterations.
+\item[{\texttt{notable}}] Suppress the final results display. Estimates and the
+iteration log remain available. Type \texttt{toehaz} to replay the results.
+\item[{\texttt{poolsetup(module)}}] With \texttt{frailty(none)}, pass a Python
+setup module to \texttt{mlad}. A wrapper can use this hook to retain the pooled
+design for later calculations. The estimator supplies the likelihood and derivatives.
 \item[{\texttt{vce()}, \texttt{level()}}] \texttt{oim} (default), \texttt{robust}, or
 \texttt{cluster} followed by a group variable inside parentheses. \texttt{level()}
 sets the displayed confidence level (Stata's configured level by default).

@@ -1,4 +1,4 @@
-*! version 0.5.2 08dec2026
+*! version 0.5.3 08dec2026
 program define toehaz, eclass
         version 16.1
 
@@ -6,8 +6,10 @@ program define toehaz, eclass
                 if "`e(cmd)'" != "toehaz" {
                         error 301
                 }
-                syntax [, Level(cilevel)]
-                _toehaz_display, level(`level')
+                syntax [, Level(cilevel) NOTAble]
+                if "`notable'" == "" {
+                        _toehaz_display, level(`level')
+                }
                 exit
         }
 
@@ -28,7 +30,7 @@ program define toehaz, eclass
                 VCE(string) STARTS(integer 0) ITERate(integer 200) ///
                 STARTMethod(string) EMSteps(numlist integer >0 max=1) ///
                 FROM(name) Constraints(numlist integer >0) TRACE NOLOG ///
-                Level(cilevel) SUPport(namelist)]
+                Level(cilevel) SUPport(namelist) NOTAble POOLSetup(name)]
 
         gettoken vcetype cluster : vce
         if "`vcetype'" == "" {
@@ -101,6 +103,10 @@ program define toehaz, eclass
         }
         if "`support'" != "" & "`frailty'" != "joint" {
                 display as error "support() requires joint frailty."
+                exit 198
+        }
+        if "`poolsetup'" != "" & "`frailty'" != "none" {
+                display as error "poolsetup() requires frailty(none)."
                 exit 198
         }
         local fitfrailty `frailty'
@@ -473,6 +479,13 @@ program define toehaz, eclass
         if "`support'" != "" & "`fitfrailty'" == "joint" {
                 local supportopt supportbits(`bits')
         }
+        if "`poolsetup'" != "" {
+                local setupopt poolsetup(`poolsetup')
+                capture findfile `poolsetup'.py
+                if !_rc {
+                        local setuppath `"`r(fn)'"'
+                }
+        }
 
         if "`startmethod'" == "em" {
                 tempname previous
@@ -487,7 +500,7 @@ program define toehaz, eclass
         python: _toehaz_oldpath = sys.path.copy()
         python: sys.path[:0] = [os.path.dirname(os.path.abspath( ///
                 os.path.expanduser(Macro.getLocal(p)))) ///
-                for p in ("llpath", "utilpath")]
+                for p in ("llpath", "utilpath", "setuppath") if Macro.getLocal(p)]
 
         local show = cond(c(noisily), "noisily", "quietly")
         capture `show' {
@@ -508,7 +521,7 @@ program define toehaz, eclass
                 _toehaz_run `eqs' if `touse', other(`extra') ///
                         names(`keys') `matopt' hazards(`hazards') ///
                         frailty(`fitfrailty') vce(`vcetype') `clusteropt' ///
-                        starts(`starts') `emopt' `supportopt' ///
+                        starts(`starts') `emopt' `supportopt' `setupopt' ///
                         iterate(`iterate') rates(`rates') ///
                         `fromopt' `constraintsopt' `trace' `nolog'
         }
@@ -516,7 +529,7 @@ program define toehaz, eclass
         if "`generated'" != "" {
                 constraint drop `generated'
         }
-        if "`startmethod'" == "em" {
+        if "`startmethod'" == "em" | (`rc' & "`poolsetup'" != "") {
                 python: "toehaz_em_setup" in sys.modules and ///
                         sys.modules["toehaz_em_setup"].clear()
         }
@@ -574,7 +587,9 @@ program define toehaz, eclass
                         }
                 }
         }
-        _toehaz_display, level(`level')
+        if "`notable'" == "" {
+                _toehaz_display, level(`level')
+        }
         if "`startmethod'" == "em" {
                 _estimates unhold `previous', not
         }
@@ -588,7 +603,7 @@ program define _toehaz_run, eclass
                 [MATrices(string) MATNames(string) FROM(name) ///
                 Constraints(numlist) CLuster(varname) TRACE NOLOG ///
                 EMSteps(integer 0) POOLEQS(string) MIXNames(namelist) ///
-                SUPPORTBits(name)]
+                SUPPORTBits(name) POOLSetup(name)]
 
         python: from sfi import Macro
         tempname init best history probability correlation
@@ -603,6 +618,9 @@ program define _toehaz_run, eclass
         if "`supportbits'" != "" {
                 local fitgrid matrices(`matrices' `supportbits') ///
                         matnames(`matnames' supportbits)
+        }
+        if "`poolsetup'" == "" {
+                local poolsetup toehaz_ll
         }
         if "`constraints'" != "" {
                 local restrict constraints(`constraints')
@@ -699,7 +717,7 @@ program define _toehaz_run, eclass
                         display as text "Starting values `i' of `starts'"
                 }
                 capture `show' mlad `anything' `if', ///
-                        llfile(toehaz_ll) pysetup(toehaz_ll) ///
+                        llfile(toehaz_ll) pysetup(`poolsetup') ///
                         mlmethod(d2) adtype(revfwd) `hessian' search(off) ///
                         init(`initial') iterate(`iterate') ///
                         othervars(`other') othervarnames(`names') ///

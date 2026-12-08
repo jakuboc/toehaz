@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 0.5.2 08dec2026}{...}
+{* *! version 0.5.3 08dec2026}{...}
 {title:toehaz}
 
 {pstd}
@@ -25,7 +25,8 @@ log likelihood, automatic gradient, and automatic Hessian.
 {cmd:vce(}{it:vcetype}{cmd:)} {cmd:starts(}{it:#}{cmd:)}
 {cmd:startmethod(}{it:method}{cmd:)} {cmd:emsteps(}{it:#}{cmd:)}
 {cmd:from(}{it:matrix}{cmd:)} {cmd:constraints(}{it:numlist}{cmd:)}
-{cmd:iterate(}{it:#}{cmd:)} {cmd:trace} {cmd:nolog} {cmd:level(}{it:#}{cmd:)}]
+{cmd:iterate(}{it:#}{cmd:)} {cmd:trace} {cmd:nolog} {cmd:notable} {cmd:level(}{it:#}{cmd:)}
+{cmd:poolsetup(}{it:module}{cmd:)}]
 
 {pstd}
 List two to five elapsed-time variables. Their positions number the hazards.
@@ -259,7 +260,20 @@ for automatic pooling and EM. Different starts can reach different maxima.
 By default Stata displays the log likelihood at each optimizer iteration.
 Add {cmd:trace} to display the current coefficient vector as well.
 With multiple starts, the iteration log is shown separately for each run.
-Use {cmd:nolog} to suppress the iteration log.
+Use {cmd:nolog} to suppress the iteration log. {cmd:notable} suppresses
+the final results display while preserving {cmd:e(b)}, {cmd:e(V)}, and the
+iteration log. Type {cmd:toehaz} after the fit to display the results.
+
+{pstd}
+{cmd:poolsetup(}{it:module}{cmd:)} is for wrapper authors fitting
+{cmd:frailty(none)}. It passes a Python setup module to {cmd:mlad} so a
+wrapper can reuse the pooled estimation sample, risk intervals, and design
+matrices. Stata looks for {it:module}{cmd:.py} on its ado-path. A module
+already on Python's import path also works. The module supplies
+{cmd:mlad_setup(data)} and may supply {cmd:mlad_setup_design(data, design)}.
+Delegate interval and design preparation to the corresponding functions in
+{cmd:toehaz_ll}. The pooled likelihood and derivatives come from {cmd:toehaz}.
+Ordinary fits use the built-in setup automatically.
 
 {pstd}
 {cmd:vce(oim)} uses observed information from the AD Hessian.
