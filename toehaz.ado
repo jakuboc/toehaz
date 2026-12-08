@@ -1,4 +1,4 @@
-*! version 0.5.1 08dec2026
+*! version 0.5.2 08dec2026
 program define toehaz, eclass
         version 16.1
 
@@ -28,7 +28,7 @@ program define toehaz, eclass
                 VCE(string) STARTS(integer 0) ITERate(integer 200) ///
                 STARTMethod(string) EMSteps(numlist integer >0 max=1) ///
                 FROM(name) Constraints(numlist integer >0) TRACE NOLOG ///
-                Level(cilevel)]
+                Level(cilevel) SUPport(namelist)]
 
         gettoken vcetype cluster : vce
         if "`vcetype'" == "" {
@@ -99,6 +99,31 @@ program define toehaz, eclass
                 display as error "Use frailty(joint), frailty(independent), or frailty(none)."
                 exit 198
         }
+        if "`support'" != "" & "`frailty'" != "joint" {
+                display as error "support() requires joint frailty."
+                exit 198
+        }
+        local fitfrailty `frailty'
+        if "`support'" != "" {
+                mata: st_local("allcells", invtokens(_toehaz_cellnames(`hazards')))
+                local invalid : list support - allcells
+                local unique : list uniq support
+                local supplied : word count `support'
+                local distinct : word count `unique'
+                if "`invalid'" != "" | `supplied' != `distinct' {
+                        display as error "support() requires distinct, valid " ///
+                                "`hazards'-hazard cells."
+                        exit 198
+                }
+                local cells : list allcells & support
+                local points : word count `cells'
+                local reference : word `points' of `cells'
+                tempname bits
+                mata: _toehaz_support("`cells'", `hazards', "`bits'")
+                if `points' == 1 {
+                        local fitfrailty none
+                }
+        }
         if ("`calendar'" == "") != ("`origin'" == "") | ///
                 !inlist("`calendar'", "", "year", "quarter", "month") {
                 display as error "Specify origin() with calendar(year," ///
@@ -129,11 +154,15 @@ program define toehaz, eclass
                 display as error "emsteps() requires startmethod(em)."
                 exit 198
         }
+        if "`support'" != "" & "`fitfrailty'" == "none" {
+                local startmethod default
+                local emsteps
+        }
         if !`starts' {
-                local starts = cond("`frailty'" == "none" | ///
+                local starts = cond("`fitfrailty'" == "none" | ///
                         "`from'" != "" | "`startmethod'" == "em", 1, 3)
         }
-        if `starts' > 1 & ("`frailty'" == "none" | ///
+        if `starts' > 1 & ("`fitfrailty'" == "none" | ///
                 "`from'" != "") {
                 display as error "Multiple starts require a mixture fit" ///
                         " with automatic starting values."
@@ -407,19 +436,21 @@ program define toehaz, eclass
                 }
         }
         local pooleqs `eqs'
-        if "`frailty'" != "none" {
+        if "`fitfrailty'" != "none" {
                 forvalues j = 1/`hazards' {
-                        local support u`j'
+                        local gap u`j'
                         if `hazards' == 2 {
-                                local support = cond(`j' == 1, "u", "v")
+                                local gap = cond(`j' == 1, "u", "v")
                         }
-                        local eqs `eqs' (`support':)
-                        local mixnames `mixnames' `support'
+                        local eqs `eqs' (`gap':)
+                        local mixnames `mixnames' `gap'
                 }
                 if "`frailty'" == "joint" {
-                        mata: st_local("cells", ///
-                                invtokens(_toehaz_cellnames(`hazards')))
-                        local reference : word `=2^`hazards'' of `cells'
+                        if "`support'" == "" {
+                                mata: st_local("cells", ///
+                                        invtokens(_toehaz_cellnames(`hazards')))
+                                local reference : word `=2^`hazards'' of `cells'
+                        }
                         local free : list cells - reference
                         foreach cell of local free {
                                 local eqs `eqs' (`cell':)
@@ -439,8 +470,8 @@ program define toehaz, eclass
         if "`from'" != "" {
                 local fromopt from(`from')
         }
-        if "`constraints'" != "" {
-                local constraintsopt constraints(`constraints')
+        if "`support'" != "" & "`fitfrailty'" == "joint" {
+                local supportopt supportbits(`bits')
         }
 
         if "`startmethod'" == "em" {
@@ -460,14 +491,31 @@ program define toehaz, eclass
 
         local show = cond(c(noisily), "noisily", "quietly")
         capture `show' {
+                * A constant margin is absorbed by its baseline intercept.
+                if "`fitfrailty'" == "joint" {
+                        foreach j of local constant {
+                                local gap : word `j' of `mixnames'
+                                constraint free
+                                local c = r(free)
+                                constraint define `c' [`gap']_cons = 0
+                                local generated `generated' `c'
+                        }
+                }
+                local restrictions `constraints' `generated'
+                if "`restrictions'" != "" {
+                        local constraintsopt constraints(`restrictions')
+                }
                 _toehaz_run `eqs' if `touse', other(`extra') ///
                         names(`keys') `matopt' hazards(`hazards') ///
-                        frailty(`frailty') vce(`vcetype') `clusteropt' ///
-                        starts(`starts') `emopt' ///
+                        frailty(`fitfrailty') vce(`vcetype') `clusteropt' ///
+                        starts(`starts') `emopt' `supportopt' ///
                         iterate(`iterate') rates(`rates') ///
                         `fromopt' `constraintsopt' `trace' `nolog'
         }
         local rc = _rc
+        if "`generated'" != "" {
+                constraint drop `generated'
+        }
         if "`startmethod'" == "em" {
                 python: "toehaz_em_setup" in sys.modules and ///
                         sys.modules["toehaz_em_setup"].clear()
@@ -497,6 +545,35 @@ program define toehaz, eclass
         ereturn local failures "`failures'"
         ereturn local cmdline `"`cmdline'"'
         ereturn local cmd toehaz
+        if "`support'" != "" {
+                ereturn local cells "`cells'"
+                ereturn local reference "`reference'"
+                ereturn scalar points = `points'
+                if `points' == 1 {
+                        tempname P C G
+                        matrix `P' = J(1, `=2^`hazards'', 0)
+                        local pos : list posof "`cells'" in allcells
+                        matrix `P'[1, `pos'] = 1
+                        matrix colnames `P' = `allcells'
+                        matrix `C' = J(`hazards', `hazards', .)
+                        matrix `G' = J(1, `hazards', 0)
+                        forvalues j = 1/`hazards' {
+                                local labels `labels' hazard`j'
+                                local g = cond(`hazards' == 2, ///
+                                        cond(`j' == 1, "u", "v"), "u`j'")
+                                local gaps `gaps' `g'
+                        }
+                        matrix colnames `G' = `gaps'
+                        matrix rownames `C' = `labels'
+                        matrix colnames `C' = `labels'
+                        ereturn matrix gaps = `G'
+                        ereturn matrix mixing = `P'
+                        ereturn matrix correlation = `C'
+                        if `hazards' == 2 {
+                                ereturn scalar rho = .
+                        }
+                }
+        }
         _toehaz_display, level(`level')
         if "`startmethod'" == "em" {
                 _estimates unhold `previous', not
@@ -510,7 +587,8 @@ program define _toehaz_run, eclass
                 STARTS(integer) ITERate(integer) RATES(numlist) ///
                 [MATrices(string) MATNames(string) FROM(name) ///
                 Constraints(numlist) CLuster(varname) TRACE NOLOG ///
-                EMSteps(integer 0) POOLEQS(string) MIXNames(namelist)]
+                EMSteps(integer 0) POOLEQS(string) MIXNames(namelist) ///
+                SUPPORTBits(name)]
 
         python: from sfi import Macro
         tempname init best history probability correlation
@@ -520,6 +598,11 @@ program define _toehaz_run, eclass
         local bestll .
         if "`matrices'" != "" {
                 local grid matrices(`matrices') matnames(`matnames')
+        }
+        local fitgrid `grid'
+        if "`supportbits'" != "" {
+                local fitgrid matrices(`matrices' `supportbits') ///
+                        matnames(`matnames' supportbits)
         }
         if "`constraints'" != "" {
                 local restrict constraints(`constraints')
@@ -579,7 +662,7 @@ program define _toehaz_run, eclass
                 python: toehaz_em_setup.prepare(Macro.getLocal("template"), ///
                         Macro.getLocal("omit"), Macro.getLocal("cns"), ///
                         int(Macro.getLocal("hazards")), Macro.getLocal("frailty"), ///
-                        float(Macro.getLocal("pooled_ll")))
+                        float(Macro.getLocal("pooled_ll")), Macro.getLocal("supportbits"))
 
                 matrix `emhistory' = J(`starts', 3, .)
                 matrix colnames `emhistory' = ll_initial ll_warm steps
@@ -605,7 +688,7 @@ program define _toehaz_run, eclass
                 }
                 else if "`from'" == "" {
                         mata: _toehaz_start("`init'", `hazards', ///
-                                "`frailty'", `i')
+                                "`frailty'", `i', "`supportbits'")
                         local initial `init'
                 }
                 else {
@@ -620,7 +703,7 @@ program define _toehaz_run, eclass
                         mlmethod(d2) adtype(revfwd) `hessian' search(off) ///
                         init(`initial') iterate(`iterate') ///
                         othervars(`other') othervarnames(`names') ///
-                        `grid' `restrict' `sandwich' `trace' `nolog'
+                        `fitgrid' `restrict' `sandwich' `trace' `nolog'
                 local rc = _rc
                 matrix `history'[`i', 3] = `rc'
                 if `rc' {
@@ -661,7 +744,7 @@ program define _toehaz_run, eclass
         }
         if "`frailty'" != "none" {
                 mata: _toehaz_mixing(`hazards', "`frailty'", ///
-                        "`probability'", "`correlation'")
+                        "`probability'", "`correlation'", "`supportbits'")
                 mata: st_local("cellnames", ///
                         invtokens(_toehaz_cellnames(`hazards')))
                 matrix colnames `probability' = `cellnames'
@@ -673,6 +756,19 @@ program define _toehaz_run, eclass
                 matrix colnames `correlation' = `labels'
                 if `hazards' == 2 {
                         ereturn scalar rho = `correlation'[1, 2]
+                }
+                if "`supportbits'" != "" {
+                        tempname gaps
+                        matrix `gaps' = J(1, `hazards', .)
+                        local gapnames
+                        forvalues j = 1/`hazards' {
+                                local g = cond(`hazards' == 2, ///
+                                        cond(`j' == 1, "u", "v"), "u`j'")
+                                matrix `gaps'[1, `j'] = _b[`g':_cons]
+                                local gapnames `gapnames' `g'
+                        }
+                        matrix colnames `gaps' = `gapnames'
+                        ereturn matrix gaps = `gaps'
                 }
                 ereturn matrix mixing = `probability'
                 ereturn matrix correlation = `correlation'
@@ -717,6 +813,9 @@ program define _toehaz_display
                 as text "     Log likelihood = " as result %14.5f e(ll)
         if !e(converged) {
                 display as error "Convergence was not achieved."
+        }
+        if "`e(cells)'" != "" {
+                display as text "Support cells " as result "`e(cells)'"
         }
         ereturn display, level(`level')
         if "`e(frailty)'" != "none" {
@@ -829,12 +928,30 @@ string rowvector _toehaz_cellnames(real scalar hazards)
         return(names)
 }
 
+void _toehaz_support(string scalar cells, real scalar hazards, string scalar destination)
+{
+        real matrix bits
+        real colvector use
+        string rowvector names, keep
+        real scalar j
+        names = _toehaz_cellnames(hazards)
+        keep = tokens(cells)
+        use = J(cols(names), 1, 0)
+        for (j = 1; j <= cols(keep); j++) use = use :| (names' :== keep[j])
+        bits = select(_toehaz_cellbits(hazards), use)
+        st_matrix(destination, bits)
+        st_local("constant", invtokens(strofreal(selectindex(colmin(bits) :== colmax(bits)))))
+}
+
 void _toehaz_start(string scalar destination, real scalar hazards,
-        string scalar method, real scalar trial)
+        string scalar method, real scalar trial, | string scalar supportbits)
 {
         real scalar j, u, tilt, last
         real rowvector values, jumps, active
         string rowvector names, labels
+
+        real matrix bits
+        real rowvector codes, marginal
 
         values = strtoreal(tokens(st_local("rates")))
         names = "hazard" :+ strofreal(1..hazards)
@@ -845,7 +962,13 @@ void _toehaz_start(string scalar destination, real scalar hazards,
                         jumps[j] = u * (1 + 0.2 * mod(trial + j - 2, 3))
                 }
 
-                values = (values :- ln((1 :+ exp(jumps)) / 2)), jumps
+                if (supportbits != "") {
+                        bits = st_matrix(supportbits)
+                        jumps = -jumps :* (colmin(bits) :!= colmax(bits))
+                        marginal = mean(bits)
+                        values = (values :- ln(1 :- marginal :+ marginal :* exp(jumps))), jumps
+                }
+                else values = (values :- ln((1 :+ exp(jumps)) / 2)), jumps
                 if (hazards == 2) names = names, "u", "v"
                 else names = names, ("u" :+ strofreal(1..hazards))
 
@@ -853,7 +976,12 @@ void _toehaz_start(string scalar destination, real scalar hazards,
                         /* Complementary cells receive the same weight, so
                            each initial marginal probability stays at 1/2. */
                         labels = _toehaz_cellnames(hazards)
-                        active = rowsum(_toehaz_cellbits(hazards))'
+                        if (supportbits != "") {
+                                codes = 1 :+ (bits * (2 :^ (0..hazards-1))')'
+                                labels = labels[codes]
+                                active = J(1, cols(labels), 0)
+                        }
+                        else active = rowsum(_toehaz_cellbits(hazards))'
                         last = cols(active) - 1
                         active = active[1..last]
                         tilt = mod(trial - 1, 3) - 1
@@ -868,7 +996,7 @@ void _toehaz_start(string scalar destination, real scalar hazards,
 }
 
 void _toehaz_mixing(real scalar hazards, string scalar method,
-        string scalar destination, string scalar correlation)
+        string scalar destination, string scalar correlation, string scalar supportbits)
 {
         real rowvector b, jump
         real colvector logit, p, low, high, valid
@@ -878,6 +1006,7 @@ void _toehaz_mixing(real scalar hazards, string scalar method,
         bits = _toehaz_cellbits(hazards)
         b = st_matrix("e(b)")
         nlogits = (method == "joint" ? rows(bits) - 1 : hazards)
+        if (supportbits != "") nlogits = rows(st_matrix(supportbits)) - 1
         k = cols(b) - nlogits
         jump = b[k-hazards+1..k]
         logit = b[k+1..cols(b)]'
@@ -885,6 +1014,12 @@ void _toehaz_mixing(real scalar hazards, string scalar method,
         if (method == "joint") {
                 logit = logit \ 0
                 p = exp(logit :- max(logit))
+                if (supportbits != "") {
+                        low = 1 :+ st_matrix(supportbits) * (2 :^ (0..hazards-1))'
+                        high = p
+                        p = J(rows(bits), 1, 0)
+                        p[low] = high
+                }
         }
         else {
                 p = J(rows(bits), 1, 1)

@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 0.5.1 08dec2026}{...}
+{* *! version 0.5.2 08dec2026}{...}
 {title:toehaz}
 
 {pstd}
@@ -21,6 +21,7 @@ log likelihood, automatic gradient, and automatic Hessian.
 {cmd:shiftstops}{it:j}{cmd:(}{it:stops}{cmd:)} {cmd:closed}{it:j}
 {cmd:origin(}{it:datevar}{cmd:)} {cmd:calendar(}{it:unit}{cmd:)}
 {cmd:ties(}{it:order}{cmd:)} {cmd:frailty(}{it:model}{cmd:)}
+{cmd:support(}{it:cellnames}{cmd:)}
 {cmd:vce(}{it:vcetype}{cmd:)} {cmd:starts(}{it:#}{cmd:)}
 {cmd:startmethod(}{it:method}{cmd:)} {cmd:emsteps(}{it:#}{cmd:)}
 {cmd:from(}{it:matrix}{cmd:)} {cmd:constraints(}{it:numlist}{cmd:)}
@@ -182,7 +183,7 @@ own risk period. The likelihood averages the resulting joint densities
 over the type probabilities once per subject.
 
 {pstd}
-For K hazards there are 2^K joint types, K estimated shifts and 2^K - 1
+On the default full grid there are 2^K joint types for K hazards, K estimated shifts and 2^K - 1
 free probability logits. Three hazards have eight cells, four have 16
 and five have 32. For three hazards the shares are ordered
 {cmd:p000 p100 p010 p110 p001 p101 p011 p111}. Within a cell label, the
@@ -191,6 +192,24 @@ The first digit varies fastest across cells. The all-ones cell has
 logit zero. For K above two, the shift equations are {cmd:u1}, {cmd:u2},
 etc. With two hazards the existing equations remain {cmd:u}, {cmd:v},
 {cmd:p00}, {cmd:p10}, and {cmd:p01}, with {cmd:p11} the reference.
+
+{pstd}
+{cmd:support(}{it:cellnames}{cmd:)} fits a joint model on exactly the
+named cells. Other cells have probability zero. For example,
+{cmd:support(p000 p100 p010 p001 p111)} retains five of the eight
+three-hazard cells. The last retained cell in standard grid order is the
+reference, irrespective of the order supplied. Four log odds are estimated
+in this example. {cmd:matrix list e(mixing)} reports all eight shares.
+Fixing a logit at -30 with {cmd:constraints()} gives a cell positive odds
+of exp(-30) relative to the reference.
+
+{pstd}
+Free gaps and included cell logits can take Stata constraints.
+For a margin with only one occupied level, the gap is normalized to zero
+and its level is absorbed in the hazard intercept. A singleton support uses
+the pooled likelihood. {cmd:startmethod(em)} uses the specified cells in
+both the warm-up and final fit. {cmd:e(cells)}, {cmd:e(reference)},
+{cmd:e(points)} and {cmd:e(gaps)} describe an explicit support.
 
 {pstd}
 {cmd:frailty(independent)} uses K independent Bernoulli margins with

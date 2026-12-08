@@ -64,7 +64,14 @@ matrix list e(mixing)
 matrix list e(correlation)
 ```
 
-The [three-event example](toehaz_three_example.do) simulates these event histories and runs the fit. With three hazards the joint distribution has eight cells, seven free probability logits, and three hazard-specific frailty shifts. The cell labeled `p101` has the second support value in hazards 1 and 3. With four or five hazards there are 16 or 32 cells. Check the estimated shares and stability across starts, particularly when some event sequences are rare.
+The [three-event example](toehaz_three_example.do) simulates these event histories and runs the fit. By default, with three hazards the joint distribution has eight cells, seven free probability logits, and three hazard-specific frailty shifts. The cell labeled `p101` has the second support value in hazards 1 and 3. With four or five hazards there are 16 or 32 cells. Check the estimated shares and stability across starts, particularly when some event sequences are rare.
+
+To fit a particular set of latent types, add `support()` to the same command.
+For example, `support(p000 p100 p010 p001 p111)` retains five of the eight
+cells and estimates four log odds relative to `p111`. The other three cells
+have exactly zero probability in `e(mixing)`. Use `constraints()` to fix a
+hazard-specific log-rate gap, such as `constraint define 1 [u1]_cons = -30`.
+The two options can be used together.
 
 ## Model options
 

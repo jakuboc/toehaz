@@ -2,7 +2,7 @@
 
 import numpy as np
 import jax.numpy as jnp
-from jax import hessian, lax
+from jax import default_backend, hessian, lax
 from jax.flatten_util import ravel_pytree
 from jax.nn import log_softmax
 from jax.ops import segment_sum
@@ -189,8 +189,11 @@ def mlad_setup(data):
     """Build the interval lists before tracing the likelihood and derivatives."""
     equations = {name: _prepare_equation(data, j)
                  for j, name in enumerate(_EQUATIONS, 1) if f"stop{j}" in data}
+    support = data.get("supportbits")
     data.clear()
     data.update(equations)
+    if support is not None and len(support) < 2 ** len(equations):
+        data["supportbits"] = jnp.asarray(support, dtype=bool)
     global segment_counts
     segment_counts = tuple(eq["width"].size for eq in equations.values())
 
@@ -347,20 +350,36 @@ def python_lli(beta, X, wt, M):
     logits = jnp.stack([b[0] for b in beta[start+count:]])
     high = [eq["fail"] * u[0] - _scaled_exposure(H, u[0])
             for eq, u, H in zip(equations, shifts, exposures)]
-    if logits.size == count:
+    bits = M.get("supportbits")
+    if bits is None and logits.size == count:
         # Independent Bernoulli mixing permits K two-point marginal sums.
         logp = log_softmax(jnp.stack((jnp.zeros_like(logits), logits)), axis=0)
         marginal = [jnp.logaddexp(-H + logp[0, j], h + logp[1, j])
                     for j, (H, h) in enumerate(zip(exposures, high))]
         return wt.ravel() * (event_sum + sum(marginal))
 
-    # Append the new high states after the low states: the first hazard's
-    # bit varies fastest. The all-ones cell has reference logit zero.
-    joint = jnp.zeros((event_sum.size, 1), dtype=event_sum.dtype)
-    for H, h in zip(exposures, high):
-        joint = jnp.concatenate((joint - H[:, None], joint + h[:, None]), axis=1)
     logp = log_softmax(jnp.append(logits, 0.))
-    return wt.ravel() * (event_sum + logsumexp(joint + logp, axis=1))
+    if bits is None:
+        # On the full grid the first hazard's bit varies fastest.
+        joint = jnp.zeros((event_sum.size, 1), dtype=event_sum.dtype)
+        for H, h in zip(exposures, high):
+            joint = jnp.concatenate((joint - H[:, None], joint + h[:, None]), axis=1)
+        joint = joint + logp
+    else:
+        # Eight contiguous lanes speed CPU derivatives for large five- to
+        # seven-cell mixtures. Padded lanes have exactly zero weight.
+        padded = (5 <= bits.shape[0] < 8 and event_sum.size >= 8192
+                  and default_backend() == "cpu")
+        if padded:
+            pad = 8 - bits.shape[0]
+            bits = jnp.pad(bits, ((0, pad), (0, 0)), constant_values=False)
+            logp = jnp.pad(logp, (0, pad), constant_values=-jnp.inf)
+        joint = logp[None, :] if padded else jnp.zeros((event_sum.size, 1), dtype=event_sum.dtype)
+        for j, (H, h) in enumerate(zip(exposures, high)):
+            joint = joint + jnp.where(bits[:, j], h[:, None], -H[:, None])
+        if not padded:
+            joint = joint + logp
+    return wt.ravel() * (event_sum + logsumexp(joint, axis=1))
 
 
 def python_ll(beta, X, wt, M):

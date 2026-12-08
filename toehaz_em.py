@@ -12,13 +12,14 @@ def _log_prob(logits, frailty):
     return raw - logsumexp(raw)
 
 
-def centered_start(gaps, logits, frailty="joint"):
+def centered_start(gaps, logits, frailty="joint", support=None):
     """Match the pooled instantaneous hazard at entry under the initial mixture."""
     gaps, logits = np.asarray(gaps, dtype=float), np.asarray(logits, dtype=float)
     logp = _log_prob(logits, frailty)
     if frailty == "joint":
         cells = np.arange(len(logp))
-        logp = np.array([[logsumexp(logp[((cells >> j) & 1) == b])
+        bits = ((cells[:, None] >> np.arange(len(gaps))) & 1) if support is None else support
+        logp = np.array([[logsumexp(logp[bits[:, j] == b])
                           for j in range(len(gaps))] for b in (0, 1)])
     adjustment = -np.logaddexp(logp[0], logp[1] + gaps)
     return np.concatenate((adjustment, gaps, logits))
@@ -61,7 +62,7 @@ def _scaled(exposure, shift):
         return np.exp(np.log(exposure) + shift)
 
 
-def _expectation(theta, H, d, frailty):
+def _expectation(theta, H, d, frailty, support=None):
     k, n = H.shape
     alpha, gap, logits = theta[:k], theta[k:2*k], theta[2*k:]
     logp = _log_prob(logits, frailty)
@@ -94,9 +95,12 @@ def _expectation(theta, H, d, frailty):
             scores = np.broadcast_to(logp[:, None], (logp.size, width)).copy()
             for j in range(k):
                 # toehaz orders cells with the first hazard's bit varying fastest.
-                view = scores.reshape(-1, 2, 1 << j, width)
-                view[:, 0] += low[j]
-                view[:, 1] += high[j]
+                if support is None:
+                    view = scores.reshape(-1, 2, 1 << j, width)
+                    view[:, 0] += low[j]
+                    view[:, 1] += high[j]
+                else:
+                    scores += np.where(support[:, j, None], high[j], low[j])
             top = scores.max(axis=0)
             if not np.all(np.isfinite(top)):
                 return -np.inf, events, exposures, counts
@@ -108,7 +112,11 @@ def _expectation(theta, H, d, frailty):
             scores /= total
             counts += scores.sum(axis=1)
             for j in range(k):
-                marginals = scores.reshape(-1, 2, 1 << j, width).sum(axis=(0, 2))
+                if support is None:
+                    marginals = scores.reshape(-1, 2, 1 << j, width).sum(axis=(0, 2))
+                else:
+                    marginals = np.stack([scores[support[:, j] == b].sum(axis=0)
+                                          for b in (0, 1)])
                 events[:, j] += np.einsum("bi,i->b", marginals, D[j])
                 exposures[:, j] += np.einsum("bi,i->b", marginals, A[j])
     return ll, events, exposures, counts
@@ -169,7 +177,7 @@ def _restricted_update(theta, basis, events, exposures, counts, frailty):
 
 
 def em_warmup(exposure, failures, initial, *, frailty="joint", constraints=None,
-              steps=20):
+              steps=20, support=None):
     """Update intercept adjustments, two-point gaps and mixing logits.
 
     exposure contains each subject's cumulative hazard at the pooled slopes and
@@ -191,10 +199,17 @@ def em_warmup(exposure, failures, initial, *, frailty="joint", constraints=None,
         raise ValueError("Invalid number of EM steps.")
     theta = np.asarray(initial, dtype=float).copy()
     nlogits = k if frailty == "independent" else (1 << k) - 1
+    if support is not None:
+        support = np.asarray(support)
+        if (frailty != "joint" or support.ndim != 2 or support.shape[1] != k
+                or len(support) < 2 or not np.isin(support, [0, 1]).all()
+                or len(np.unique(support, axis=0)) != len(support)):
+            raise ValueError("Invalid joint frailty support for EM.")
+        nlogits = len(support) - 1
     if theta.shape != (2*k + nlogits,) or not np.isfinite(theta).all():
         raise ValueError("Invalid starting vector for the specified frailty distribution.")
     theta, basis, fixed = _affine_start(theta, constraints)
-    ll, events, exposures, counts = _expectation(theta, H, d, frailty)
+    ll, events, exposures, counts = _expectation(theta, H, d, frailty, support)
     if not np.isfinite(ll):
         raise FloatingPointError("The feasible EM starting vector has nonfinite likelihood.")
     history = [ll]
@@ -206,7 +221,7 @@ def em_warmup(exposure, failures, initial, *, frailty="joint", constraints=None,
         if np.array_equal(theta, proposal):
             break
         # Retain a feasible, nondecreasing start on flat or nearly empty cells.
-        next_ll, events, exposures, counts = _expectation(proposal, H, d, frailty)
+        next_ll, events, exposures, counts = _expectation(proposal, H, d, frailty, support)
         if not np.isfinite(next_ll) or next_ll < ll:
             break
         theta, ll = proposal, next_ll

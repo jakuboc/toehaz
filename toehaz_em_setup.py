@@ -59,7 +59,7 @@ def _summaries(data, design, coefficients):
     return np.column_stack(exposure), np.column_stack(failures), event_sum
 
 
-def prepare(template, omit, cns, hazards, frailty, pooled_ll):
+def prepare(template, omit, cns, hazards, frailty, pooled_ll, supportbits=""):
     """Align the pooled design and Stata's full linear restrictions once per fit."""
     from sfi import Matrix
 
@@ -69,6 +69,9 @@ def prepare(template, omit, cns, hazards, frailty, pooled_ll):
     base = np.asarray(Matrix.get(template, rows=0), dtype=float)
     omitted = np.asarray(Matrix.get(omit, rows=0), dtype=bool)
     nlogits = (2**hazards - 1) if frailty == "joint" else hazards
+    support = np.asarray(Matrix.get(supportbits), dtype=int) if supportbits else None
+    if support is not None:
+        nlogits = len(support) - 1
     nstruct = len(base) - hazards - nlogits
     if omitted.size != nstruct or len(ll._equations(data)) != hazards:
         raise ValueError("EM and the pooled Stata equations have different layouts.")
@@ -94,22 +97,30 @@ def prepare(template, omit, cns, hazards, frailty, pooled_ll):
     exposure, failures, event_sum = _summaries(data, design, base[active])
     if not np.isclose(event_sum - exposure.sum(), pooled_ll, rtol=1e-10, atol=1e-8):
         raise ValueError("EM cumulative hazards do not reproduce the pooled log likelihood.")
-    _prepared = (base, warm, exposure, failures, event_sum, frailty, restrictions)
+    _prepared = (base, warm, exposure, failures, event_sum, frailty, restrictions, support)
 
 
-def _initial_values(exposure, failures, frailty, constraints, trial):
+def _initial_values(exposure, failures, frailty, constraints, trial, support=None):
     k = failures.shape[1]
     nlogits = 2**k - 1 if frailty == "joint" else k
+    if support is not None:
+        nlogits = len(support) - 1
     logits = np.zeros(nlogits)
     size = (1.4, 0.8, 2.0)[(trial - 1) % 3] * (1 + 0.1 * ((trial - 1) // 3))
     if frailty == "joint" and trial > 1:
         bits = (np.arange(nlogits)[:, None] >> np.arange(k)) & 1
+        if support is not None:
+            bits = support[:-1]
         counts = bits.sum(axis=1)
         tilt = 1 if trial % 2 == 0 else -1
         logits = tilt * counts * (k - counts) / (k - 1)
+        if support is not None:
+            ref = support[-1].sum()
+            logits -= tilt * ref * (k - ref) / (k - 1)
 
     if constraints is None:
-        return em.centered_start(np.full(k, size), logits, frailty=frailty)
+        return em.centered_start(np.full(k, size if support is None else -size),
+                                 logits, frailty=frailty, support=support)
 
     R, rhs = constraints
     # Center at the feasible mixing weights for pure logit restrictions.
@@ -126,10 +137,10 @@ def _initial_values(exposure, failures, frailty, constraints, trial):
     best, best_ll = None, -np.inf
     # Swapping support labels also shifts the reference intercept.
     for sign in itertools.product((1, -1), repeat=k):
-        seed = em.centered_start(size * np.asarray(sign), logits, frailty=frailty)
+        seed = em.centered_start(size * np.asarray(sign), logits, frailty=frailty, support=support)
         try:
             feasible, history = em.em_warmup(h, d, seed, frailty=frailty,
-                                             constraints=constraints, steps=0)
+                                             constraints=constraints, steps=0, support=support)
         except FloatingPointError:
             continue
         if best is None or history[0] > best_ll:
@@ -143,10 +154,10 @@ def candidate(destination, trial, steps):
     """Write a full, striped starting vector and the observed likelihood at each end."""
     from sfi import Macro, Matrix
 
-    base, warm, exposure, failures, event_sum, frailty, restrictions = _prepared
-    seed = _initial_values(exposure, failures, frailty, restrictions, trial)
+    base, warm, exposure, failures, event_sum, frailty, restrictions, support = _prepared
+    seed = _initial_values(exposure, failures, frailty, restrictions, trial, support)
     theta, history = em.em_warmup(exposure, failures, seed, frailty=frailty,
-                                  constraints=restrictions, steps=steps)
+                                  constraints=restrictions, steps=steps, support=support)
     result = base.copy()
     result[warm] += theta
     Matrix.store(destination, result[None, :].tolist())

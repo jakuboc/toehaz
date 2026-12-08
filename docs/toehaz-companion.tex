@@ -6,7 +6,7 @@
 
 \title{Timing-of-events models with \texttt{toehaz}}
 \author{}
-\date{Technical companion to version 0.5.0\\7 December 2026}
+\date{Technical companion to version 0.5.2\\8 December 2026}
 
 \begin{document}
 
@@ -237,13 +237,16 @@ $v_{jb}$. Since $\mu_j$ absorbs the level, the command sets $v_{ja}=0$ and
 estimates $\Delta_j=v_{jb}-v_{ja}$. The second support can have the smaller
 hazard. Label a joint type by a bit vector $m=(m_1,\ldots,m_K)$, so that
 $v_j(m)=m_j\Delta_j$. Its probability $p_m$ is common across subjects.
-Under \texttt{frailty(joint)}, equation~\eqref{eq:joint} becomes
+Let $S$ contain the joint types specified by \texttt{support()}. The default
+uses the full grid $S=\{0,1\}^K$. Under \texttt{frailty(joint)},
+equation~\eqref{eq:joint} becomes
 \begin{equation}
- L_i=\sum_{m\in\{0,1\}^K} p_m\prod_j L_{ij}(m_j\Delta_j),
- \qquad p_m=\frac{\exp(\alpha_m)}{\sum_n\exp(\alpha_n)},\quad
- \alpha_{(1,\ldots,1)}=0. \label{eq:mix}
+ L_i=\sum_{m\in S} p_m\prod_j L_{ij}(m_j\Delta_j),
+ \qquad p_m=\frac{\exp(\alpha_m)}{\sum_{n\in S}\exp(\alpha_n)}\quad(m\in S). \label{eq:mix}
 \end{equation}
-The evaluator sums on the log scale. Two, three, four and five hazards give
+Types outside $S$ have probability zero. The last retained type in Stata's
+grid order has $\alpha_m=0$, leaving $|S|-1$ free log odds. The evaluator
+sums on the log scale. On the full grid, two, three, four and five hazards give
 4, 8, 16 and 32 joint types, respectively. There are $K$ estimated support
 differences and $2^K-1$ free logits before restrictions. The normalization of the last
 cell's logit follows the discrete mixing notation in van Ours and Williams
@@ -268,7 +271,13 @@ For three hazards, Stata prints the cell shares in the following order.
 \begin{verbatim}
 p000 p100 p010 p110 p001 p101 p011 p111
 \end{verbatim}
-The first bit varies fastest. In \texttt{e(b)}, \texttt{[p10]\_cons} denotes
+The first bit varies fastest. For example, \texttt{support(p000 p100 p010 p001)}
+retains four types and uses \texttt{p001} as the reference. If a bit is constant
+across the retained types, the hazard intercept absorbs its level and the
+corresponding gap is normalized to zero. A single retained type gives the
+pooled likelihood.
+
+On the full two-hazard grid, in \texttt{e(b)}, \texttt{[p10]\_cons} denotes
 $\alpha_{10}=\log(p_{10}/p_{11})$ and \texttt{[u]\_cons}, \texttt{[v]\_cons} denote
 $\Delta_1,\Delta_2$. With three or more hazards the support equations are
 \texttt{u1}, \texttt{u2}, etc. A restriction $\alpha_{10}=-30$ gives
@@ -313,7 +322,8 @@ After dropping a term common to all types, calculate
  \tau_{im}&=\frac{\exp(A_{im})}{\sum_n\exp(A_{in})}.
  \label{eq:estep}
 \end{align}
-These posterior probabilities are subject-specific. The entries of
+For a fixed support, the E-step sums over $n\in S$, and the M-step
+updates only the retained shares. These posterior probabilities are subject-specific. The entries of
 \texttt{e(mixing)} are the estimated population shares $p_m$.
 
 \subsection*{M-step}
@@ -444,6 +454,9 @@ per hazard. Smaller rank is earlier. With two hazards also use \texttt{first},
 \texttt{second}, or a single variable giving event 1's rank (1 or 2). A linked
 pair of same-time failures needs an explicit order.
 \item[{\texttt{frailty()}}] \texttt{joint} (default), \texttt{independent}, or \texttt{none}.
+\item[{\texttt{support()}}] Joint types to retain under \texttt{frailty(joint)}.
+Use one cell name per type. Section~\ref{sec:mix} gives the grid order and
+reference convention.
 \item[{\texttt{startmethod()}, \texttt{emsteps()}}] \texttt{default} or \texttt{em}. EM requires a
 mixture with automatic starts. Its positive step limit defaults to 20.
 \item[{\texttt{starts()}, \texttt{from()}}] Number of automatic trials or a named starting
@@ -529,7 +542,10 @@ before and after EM (\texttt{ll\_initial} and \texttt{ll\_warm}), and the
 number of accepted updates (\texttt{steps}).
 \item[Frailty.] \texttt{e(mixing)} gives joint cell shares and
 \texttt{e(correlation)} gives pairwise frailty correlations. A two-hazard
-mixture also returns the scalar \texttt{e(rho)}.
+mixture also returns the scalar \texttt{e(rho)}. With \texttt{support()},
+\texttt{e(cells)} lists the retained cells, \texttt{e(reference)} names the
+reference cell, \texttt{e(points)} counts the retained cells, and
+\texttt{e(gaps)} records the hazard-specific log-rate differences.
 \item[Follow-up.] The number of effective failures in hazard 1 is given by
 \texttt{e(events1)}. For this hazard, \texttt{e(shortened1)} counts subjects
 whose follow-up was shortened and

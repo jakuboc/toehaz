@@ -62,6 +62,36 @@ class MultivariateTest(unittest.TestCase):
                     b = jnp.linspace(-1.6, .9, 2*k + nlogits)
                     compare_derivatives(fitted, reference, b)
 
+    def test_large_fixed_support(self):
+        i = np.arange(8192)[:, None]
+        t = 1 + (i + np.arange(3)) % 7
+        f = ((i + np.arange(3)) % 3 != 1).astype(float)
+        wt = jnp.asarray(1. + i[:, 0] % 2)
+        X = [[], *[jnp.ones((len(i), 1)) for _ in range(3)]]
+        for indices in ([0, 1, 2, 4, 5], [0, 1, 2, 3, 4, 5, 6]):
+            bits = (np.array(indices)[:, None] >> np.arange(3)) % 2
+            data = {"supportbits": bits}
+            for h in range(3):
+                data[f"stop{h+1}"] = t[:, h]
+                data[f"fail{h+1}"] = f[:, h]
+            model.mlad_setup(data)
+            point = jnp.linspace(-2., .45, 6 + len(indices) - 1)
+
+            def fitted(b):
+                return model.python_ll(list(b[:, None]), X, wt, data)
+
+            def direct(b):
+                rates = b[:3] + bits * b[3:6]
+                contributions = f @ rates.T - t @ jnp.exp(rates).T
+                weights = jax.nn.log_softmax(jnp.append(b[6:], 0.))
+                return wt @ logsumexp(contributions + weights, axis=1)
+
+            with self.subTest(cells=len(indices)):
+                for transform in (lambda f: f, jax.grad, jax.hessian):
+                    np.testing.assert_allclose(jax.jit(transform(fitted))(point),
+                                               jax.jit(transform(direct))(point),
+                                               rtol=2e-11, atol=2e-8)
+
     def test_order_and_exposure(self):
         # Each same-day permutation is observed once, then two subjects have
         # staggered events and one has a censored first process.
