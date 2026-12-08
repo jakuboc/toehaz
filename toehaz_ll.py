@@ -9,6 +9,8 @@ from jax.ops import segment_sum
 from jax.scipy.linalg import block_diag
 from jax.scipy.special import logsumexp
 
+import toehaz_sparse
+
 
 def _vector(data, key):
     return np.asarray(data[key]).reshape(-1)
@@ -201,9 +203,10 @@ def mlad_setup_design(data, X):
     """Cache time effects shared by intervals with the same expanded design."""
     equations = _equations(data)
     first_time_design = len(equations) + 1
-    for eq in equations:
+    for j, eq in enumerate(equations, 1):
         if eq["terms"].size and eq["width"].size:
             _cache_cells(eq, X[first_time_design])
+        toehaz_sparse.attach(eq, X[j])
         first_time_design += eq["terms"].size
 
 
@@ -249,7 +252,7 @@ def _cache_cells(eq, design):
     eq["factor_limit"] = jnp.asarray(headroom / 4)
 
 
-def _cell_hazard(xb, eq, multipliers, slopes):
+def _cell_hazard(xb, eq, multipliers, slopes, cell_integral=None):
     bands = eq["cell_bands"]
     intercept = multipliers[bands].sum(axis=1)
     segment, endpoint, owner = eq["segment"], eq["endpoint"], eq["owner"]
@@ -265,7 +268,9 @@ def _cell_hazard(xb, eq, multipliers, slopes):
                            indices_are_sorted=True)
 
     def factored():
-        return jnp.exp(xb) * integrate(jnp.exp(effects)[segment])
+        rates = jnp.exp(effects)
+        total = integrate(rates[segment]) if cell_integral is None else cell_integral(rates)
+        return jnp.exp(xb) * total
 
     def combined():
         log_rate = xb[owner] + intercept[segment]
@@ -280,7 +285,7 @@ def _cell_hazard(xb, eq, multipliers, slopes):
     return eq["fail"] * log_end, lax.cond(safe, factored, combined)
 
 
-def _hazard(xb, beta, design, eq):
+def _hazard(xb, beta, design, eq, cell_integral=None):
     # Each time equation ends with its intercept. Duration equations may
     # also carry slopes, with exactly the same design in each later band.
     multipliers = jnp.stack([jnp.zeros((), dtype=xb.dtype)] + [b[-1] for b in beta])
@@ -290,7 +295,7 @@ def _hazard(xb, beta, design, eq):
         slopes = jnp.stack([jnp.zeros_like(beta[0][:-1])] +
                            [b[:-1] for b in beta[:ndur]])
     if "cell_bands" in eq:
-        return _cell_hazard(xb, eq, multipliers, slopes)
+        return _cell_hazard(xb, eq, multipliers, slopes, cell_integral)
     log_end = xb + multipliers[eq["endpoint"]].sum(axis=1)
     owner = eq["owner"]
     log_rate = xb[owner] + multipliers[eq["segment"]].sum(axis=1)
@@ -315,6 +320,12 @@ def _scaled_exposure(exposure, shift):
     return jnp.where(positive, jnp.where(finite, value, jnp.inf), 0.0)
 
 
+def _fitted_hazard(baseline, design, terms, time_design, eq):
+    product = eq.get("baseline_product")
+    xb = design @ baseline if product is None else product(baseline)
+    return _hazard(xb, terms, time_design, eq, eq.get("exposure_product"))
+
+
 def python_lli(beta, X, wt, M):
     """One weighted joint log-likelihood per subject, in Stata sample order."""
     equations = _equations(M)
@@ -323,8 +334,8 @@ def python_lli(beta, X, wt, M):
     events, exposures = [], []
     for j, eq in enumerate(equations):
         stop = start + eq["terms"].size
-        event, exposure = _hazard(X[j+1] @ beta[j], beta[start:stop],
-                                  X[start+1:stop+1], eq)
+        event, exposure = _fitted_hazard(beta[j], X[j+1], beta[start:stop],
+                                         X[start+1:stop+1], eq)
         events.append(event)
         exposures.append(exposure)
         start = stop
@@ -361,7 +372,7 @@ def _hazard_hessian(beta, design, wt, eq):
 
     def objective(parameters):
         baseline, *terms = unpack(parameters)
-        event, exposure = _hazard(design[0] @ baseline, terms, design[1:], eq)
+        event, exposure = _fitted_hazard(baseline, design[0], terms, design[1:], eq)
         return jnp.sum(wt.ravel() * (event - exposure))
 
     return hessian(objective)(flat)

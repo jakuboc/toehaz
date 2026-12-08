@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 0.5.0 07dec2026}{...}
+{* *! version 0.5.1 08dec2026}{...}
 {title:toehaz}
 
 {pstd}
@@ -168,7 +168,10 @@ calendar, trigger and duration-interaction values can reuse the time-varying
 part of the hazard at each evaluation. The baseline predictor still uses
 each subject's full covariates. With {cmd:frailty(none)}, JAX differentiates
 each hazard separately to form the Hessian. Robust and clustered inference
-use the joint subject scores.
+use the joint subject scores. On supported CPUs, {cmd:toehaz} automatically
+uses sparse matrix products for large sparse covariate designs and for large
+sets of intervals with repeated time effects. All frailty specifications use
+these products when computing likelihoods, derivatives, and subject scores.
 
 {pstd}
 {cmd:frailty(joint)} is the default. Each hazard has two possible latent

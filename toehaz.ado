@@ -1,4 +1,4 @@
-*! version 0.5.0 07dec2026
+*! version 0.5.1 08dec2026
 program define toehaz, eclass
         version 16.1
 

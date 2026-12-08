@@ -1,16 +1,20 @@
 """Numerical regressions for cached hazard rates and the no-frailty Hessian."""
 
+import gc
 from pathlib import Path
 import sys
 import unittest
+import weakref
 
 import jax
 jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
+from scipy.sparse import csr_matrix
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import toehaz_ll as model
+import toehaz_sparse
 
 
 def geometries(raw, X):
@@ -42,6 +46,7 @@ def verify_derivatives(beta, X, wt, raw, cached, no_frailty):
 
     compare(rows)
     compare(jax.jacfwd(rows))
+    compare(jax.grad(total))
     reference_hessian = compare(jax.hessian(total))
     if no_frailty:
         for geometry in (raw, cached):
@@ -90,6 +95,57 @@ class PerformancePathsTest(unittest.TestCase):
             with self.subTest(frailty_parameters=len(extra)):
                 mixture = [jnp.array([x]) for x in extra]
                 verify_derivatives(common + mixture, X, wt, raw, cells, not extra)
+
+    @unittest.skipUnless(toehaz_sparse.FULL_AD and jax.default_backend() == "cpu",
+                         "requires CPU sparse differentiation")
+    def test_mlad_sparse_derivatives(self):
+        raw, X, wt, common = interaction_fixture()
+        raw, cached = geometries(raw, X)
+        # Force both products on a small fixture so every derivative can be
+        # compared with the uncompressed interval-by-interval calculation.
+        for j, eq in enumerate(model._equations(cached), 1):
+            eq["baseline_product"] = toehaz_sparse.SparseMap(csr_matrix(X[j]))
+            exposure = csr_matrix((np.asarray(eq["width"]),
+                                   (np.asarray(eq["owner"]), np.asarray(eq["segment"]))),
+                                  shape=(wt.size, len(eq["cell_bands"])))
+            eq["exposure_product"] = toehaz_sparse.SparseMap(exposure)
+        for extra in ([], [-.8, .7, -.3, .4], [-.8, .7, -.2, .4, -.5]):
+            with self.subTest(frailty_parameters=len(extra)):
+                params = common + [jnp.asarray([v]) for v in extra]
+                verify_derivatives(params, X, wt, raw, cached, not extra)
+
+    @unittest.skipUnless(toehaz_sparse.FULL_AD and jax.default_backend() == "cpu",
+                         "requires CPU sparse differentiation")
+    def test_automatic_sparse_products(self):
+        i = np.arange(12000)
+        ones = jnp.ones((i.size, 1))
+        indicator = jnp.asarray(i[:, None] % 12 == np.arange(12), dtype=float)
+        X = [[], indicator, ones, ones]
+        raw = dict(stop1=i % 5, fail1=i % 3 == 0, dur1=[2.],
+                   stop2=i % 6, fail2=i % 4 == 0)
+        direct, cached = geometries(raw, X)
+        self.assertIn("baseline_product", cached["first"])
+        self.assertIn("exposure_product", cached["first"])
+        self.assertNotIn("baseline_product", cached["second"])
+        self.assertNotIn("exposure_product", cached["second"])
+        beta = [jnp.linspace(-1., 1., 12), jnp.array([.3]), jnp.array([.7])]
+        np.testing.assert_allclose(model.python_lli(beta, X, ones, cached),
+                                   model.python_lli(beta, X, ones, direct),
+                                   rtol=2e-12, atol=2e-12)
+
+    @unittest.skipUnless(toehaz_sparse.FULL_AD and jax.default_backend() == "cpu",
+                         "requires CPU sparse differentiation")
+    def test_new_sample_same_dimensions(self):
+        x = jnp.array([-.25, .75])
+        score = jax.jit(jax.grad(lambda b, op: jnp.exp(op(b)).sum()))
+        for matrix in (np.eye(2), np.array([[0., 2.], [3., 0.]])):
+            op = toehaz_sparse.SparseMap(csr_matrix(matrix))
+            buffers = [weakref.ref(v) for v in op.buffers]
+            actual = score(x, op)
+            np.testing.assert_allclose(actual, matrix.T @ np.exp(matrix @ x))
+            del op
+            gc.collect()
+            self.assertTrue(all(ref() is None for ref in buffers))
 
     def test_continuous_interaction_in_one_hazard(self):
         raw, X, wt, beta = interaction_fixture(continuous=True)
