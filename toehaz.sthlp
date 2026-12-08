@@ -294,6 +294,10 @@ shares, the covariance, and the available failures and exposure in each band.
 
 {title:Examples}
 
+{pstd}
+Use {help toehazselect} (public beta) to search over joint frailty
+supports and estimate the selected model with {cmd:toehaz}.
+
 {pstd}The example do-file simulates 4,500 accounts from signup to first
 alert and first report, with follow-up ending at 270 days. The two first
 uses can occur in either order. Estimate a two-way model with a separate

@@ -1,0 +1,234 @@
+% Compile twice with pdflatex to resolve citations and cross-references.
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath}
+\setlength{\emergencystretch}{2em}
+
+\title{Selecting the support of a timing-of-events model\\
+with \texttt{toehazselect}}
+\author{}
+\date{Technical companion to the public beta, 0.6.0-beta.1\\8 December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Three hazards with two frailty levels each give eight possible joint types.
+How many of the eight does the sample support? The Stata command
+\texttt{toehazselect} estimates the mixing probabilities on candidate sets of
+types, allowing probabilities to reach zero. It compares fitted supports and
+calls \texttt{toehaz} to estimate the selected model and its covariance matrix.
+This article derives the search objective, gives the selection and convergence
+rules, and illustrates their interpretation with a five-type example.
+\end{abstract}
+
+\section{Joint types and the observed likelihood}
+Use the notation of the \texttt{toehaz} companion. Subject $i=1,\ldots,N$
+is at risk for $K$ first events, $2\le K\le5$. For hazard $j$,
+$y^*_{ij}$ and $d^*_{ij}$ are the effective observation endpoint and failure
+indicator. Write $\theta^0_{ij}(t)$ for the rate at zero log frailty,
+conditional on observed covariates and event history, and
+$\Theta^0_{ij}=\int_0^{y^*_{ij}}\theta^0_{ij}(t)\,dt$. Duration bands,
+calendar effects, trigger timing, and tied failures enter these quantities
+exactly as in \texttt{toehaz}. The timing-of-events model follows Abbring
+and van den Berg \cite{abbring}. The distribution of latent rates is
+discrete in the tradition of Heckman and Singer \cite{heckman}.
+
+Let $m=(m_1,\ldots,m_K)\in\{0,1\}^K$ denote a joint type with
+probability $p_m$. Hazard $j$ has log frailty $v_j(m)=m_j\Delta_j$,
+with $v_{ja}=0$ and $\Delta_j=v_{jb}-v_{ja}\le0$. For example, type
+\texttt{p010} has the lower rate in hazard 2 alone if $\Delta_2<0$.
+The selector estimates one gap per varying hazard. All types share its
+location. Write $S$ for the occupied cells. The number of mass points is
+$|S|$, and a hazard whose bit is constant on $S$ has its level absorbed in
+its intercept and its gap normalized to zero.
+
+\section{Estimating the probabilities on a candidate}
+Let $A$ be a candidate set of cells and $\beta$ collect the structural
+hazard parameters, including the intercepts. Define
+\begin{align}
+ E_i(\beta)&=\sum_{j=1}^K d^*_{ij}\log\theta^0_{ij}(y^*_{ij}), \nonumber\\
+ a_{im}(\beta,\Delta)&=\sum_{j=1}^K
+       \{d^*_{ij}m_j\Delta_j-e^{m_j\Delta_j}\Theta^0_{ij}\},
+       \qquad D_{im}=e^{a_{im}}. \label{eq:component}
+\end{align}
+The product of the $K$ conditional contributions is
+$e^{E_i}D_{im}$. Mixing over the candidate gives
+\begin{equation}
+ \ell_A(\beta,\Delta,p)=\sum_{i=1}^N
+ \left[E_i(\beta)+\log\left(\sum_{m\in A}p_mD_{im}\right)\right],
+ \quad p_m\ge0,\quad\sum_{m\in A}p_m=1. \label{eq:ll}
+\end{equation}
+A cell outside $A$ has probability zero. A cell inside $A$ can also receive
+zero weight. Thus a fit allowing six cells can return five occupied types.
+
+At given $(\beta,\Delta)$ the terms $D_{im}$ are known. The log of a positive
+affine function of $p$ is concave, so the probability optimum can be checked
+over the entire candidate. With $f_i=\sum_{m\in A}p_mD_{im}$, define
+\begin{equation}
+ s_m=\frac{1}{N}\sum_i\frac{D_{im}}{f_i}.
+ \qquad s_m=1\ \ (p_m>0),\qquad s_m\le1\ \ (p_m=0).
+ \label{eq:kkt}
+\end{equation}
+The multiplier for adding-up equals one because $\sum_m p_ms_m=1$.
+An excluded-by-fit cell with $s_m>1$ can improve the objective by entering.
+Two cells give a scalar score equation with endpoints. For larger sets, the
+code tries Newton updates from the previous shares. It uses SciPy's
+constrained optimizer (SLSQP) and a Newton refinement for cold starts or
+unsuccessful updates. Kim et al.\ \cite{kim} develop the fixed-component
+mixture-proportion problem by sequential quadratic programming.
+
+The outer optimizer updates $(\beta,\Delta)$ using the profiled value of
+\eqref{eq:ll}. For example, with posterior probability
+$r_{im}=p_mD_{im}/f_i$, the score for a free gap is
+\begin{equation}
+ \frac{\partial\ell_A}{\partial\Delta_j}
+ =\sum_i\sum_{m\in A}r_{im}m_j
+       (d^*_{ij}-e^{m_j\Delta_j}\Theta^0_{ij}).
+\end{equation}
+The structural score uses automatic derivatives of the same hazards as
+\texttt{toehaz}. Row scaling of $D_{im}$ keeps the probabilities numerically
+stable. Equation~\eqref{eq:kkt} checks the shares conditional on the fitted
+rates. The joint likelihood can have several local maxima.
+
+\section{From the pooled fit to the selected support}
+The pooled \texttt{toehaz} fit sets all gaps to zero. It supplies the common
+estimation sample, starting coefficients, and curvature for the search.
+The selector re-estimates structural coefficients as it fits candidates.
+Numbered Stata \texttt{constraints()} on the structural equations apply
+throughout, including constraints linking different hazards. When there are
+no such restrictions, a hazard with a constant bit factors out and its
+pooled fit can be reused exactly.
+
+\begin{enumerate}
+\item Starting with one type, fit the distinct two-cell candidates. Pairs
+with equivalent varying levels, orientation, and starts share a fit. The
+eight-cell grid for three hazards has 28 pairs and 19 distinct forward fits.
+\item At subsequent sizes, add each available cell in turn to the winning
+candidate from the preceding size. Continue across a plateau up to
+\texttt{maxpoints()} or the number of allowed cells. \texttt{exclude()}
+removes named cells before the search. A growth step can retain fewer
+occupied cells than it allowed.
+\item On the largest candidate, embed the best eligible fit and try
+\texttt{starts()} additional starts with separated rates (default three).
+Refit one-cell deletions from the best larger solutions found, working
+downward. A stored \texttt{warmstart()} supplies an additional candidate
+with compatible coefficient names and allowable cells. The forward and
+restart stages still run.
+\end{enumerate}
+
+Let $\ell^\star$ be the highest converged log likelihood found and let
+$\ell_k$ be the highest found with exactly $k$ occupied cells. The default,
+\texttt{criterion(ll)}, selects
+\[
+ \min\{k:\ell^\star-\ell_k\le\varepsilon\},
+ \qquad \varepsilon=\texttt{lltol()}=10^{-5}\ \text{by default}.
+\]
+The tolerance is in total sample log-likelihood units. Raising it allows a
+larger loss in exchange for fewer cells. With \texttt{criterion(bic)} the
+selector minimizes $-2\ell + d\log N$ over the fits found. For a fit with
+$k$ occupied types, $d$ counts free structural coefficients, one gap for
+each varying margin (including a gap selected at the floor), and $k-1$
+probability parameters. This BIC is a descriptive complexity penalty for a
+mixture with possible boundary parameters. Forward additions and deletions
+visit a subset of possible supports. Both criteria therefore refer to the
+best fits found.
+
+Each row of \texttt{e(search)} summarizes fits allowing up to the stated
+number of cells. Its \texttt{gap} is $\ell^\star$ minus the reported log
+likelihood. Its last three columns count attempts, convergences, and
+convergences from spanning starts at that particular candidate size.
+
+\section{Boundary gaps, convergence, and inference}
+Each varying $\Delta_j$ lies between \texttt{floor()} and zero. The default
+floor of $-30$ gives a rate ratio of $9.36\times10^{-14}$ at any population
+share. When a gap reaches the floor or falls to $-10$ or below, the selector
+fixes it at the floor and refits the other free parameters. It retains the
+fixed gaps if the total loss from the original candidate is within
+\texttt{floortol()} (default $10^{-6}$). \texttt{e(floor\_checks)} records
+the free gap and incremental likelihood change for each attempted check.
+
+\subsection*{What converged?}
+A start \emph{spans} a candidate if it separates all its types. An embedded
+or stored fit counts only if it already occupies that whole candidate.
+A spanning start may converge to one occupied cell. An embedded pooled start
+has identical rates for both types and can stay at the pooled solution.
+\begin{description}
+\item[\texttt{e(converged)}] The final \texttt{toehaz} estimate converged.
+The selector also checks that it reproduces the selected log likelihood.
+\item[\texttt{e(search\_converged)}] At every size through the requested
+cap, at least one spanning start converged. Size one uses the pooled fit.
+Zero flags an inconclusive search. The \texttt{spanning} column of
+\texttt{e(search)} locates the sizes without such a fit.
+\item[\texttt{e(full\_checked)}] A spanning start converged on the entire
+allowed grid. A deliberate cap below that grid leaves this flag at zero
+even if the requested search converged.
+\end{description}
+In a two-hazard regression test, a one-iteration limit left only an
+embedded pooled solution converged, with $\ell=-5160.27$. With 200
+iterations the same data gave two types and $\ell=-2375.13$.
+\texttt{iterate()} controls steps per optimization and \texttt{starts()}
+controls independent restarts on the largest candidate.
+
+\subsection*{The final estimator}
+The selector passes the occupied cells, starting estimates, structural
+restrictions, and constraints for fixed gaps to \texttt{toehaz, support(...)}.
+The last occupied cell in grid order is the log-odds reference.
+\texttt{mlad} supplies the gradient and Hessian. \texttt{vce(cluster group)}
+aggregates subject scores by cluster. Standard errors condition on the
+chosen support and fixed gaps, omitting uncertainty from selection.
+
+\section{A reproducible five-type example}
+The file \texttt{toehazselect\_example.do} creates 1,000 software accounts in
+31 organizations. The three events are a first alert, a first report, and a
+first export. Each of five types contains 200 accounts. For a bit equal
+to zero, the corresponding feature is used between days 0.8 and 1.2. For a
+bit equal to one, observation ends at day 100 without that event. This
+construction gives a sparse support and makes the floor checks visible.
+There are no trigger effects in this example.
+\begin{verbatim}
+toehazselect t_alert t_report t_export, ///
+    failures(d_alert d_report d_export) id(account) ///
+    criterion(ll) vce(cluster organization)
+
+matrix list e(search)
+matrix list e(mixing)
+matrix list e(floor_checks)
+\end{verbatim}
+The fitted probabilities in the package example, in Stata grid order, are
+\begin{center}
+\small
+\begin{tabular}{@{}lrrrrrrrr@{}}
+\hline
+$m$ & 000 & 100 & 010 & 110 & 001 & 101 & 011 & 111\\
+\hline
+$\widehat p_m$ & .20 & .20 & .20 & 0 & .20 & 0 & 0 & .20\\
+\hline
+\end{tabular}
+\end{center}
+Type \texttt{p001}, for instance, accounts for one fifth of the population.
+It uses alerts and reports early and has a fitted export rate
+$\exp(-30)$ times the higher export rate. All three hazard gaps reach the
+floor in this constructed example. Five cells attain the best likelihood
+within the default tolerance. The sixth through eighth cells add no
+detectable gain. The five positive probabilities imply four free log odds
+relative to \texttt{p111}.
+
+\begin{thebibliography}{9}
+\bibitem{abbring}
+Abbring, J. H., and G. J. van den Berg (2003).
+The Nonparametric Identification of Treatment Effects in Duration Models.
+\emph{Econometrica} 71(5), 1491--1517. DOI: \texttt{10.1111/1468-0262.00456}.
+\bibitem{heckman}
+Heckman, J., and B. Singer (1984).
+A Method for Minimizing the Impact of Distributional Assumptions in
+Econometric Models for Duration Data.
+\emph{Econometrica} 52(2), 271--320. DOI: \texttt{10.2307/1911491}.
+\bibitem{kim}
+Kim, Y., P. Carbonetto, M. Stephens, and M. Anitescu (2020).
+A Fast Algorithm for Maximum Likelihood Estimation of Mixture Proportions
+Using Sequential Quadratic Programming. \emph{Journal of Computational
+and Graphical Statistics} 29(2), 261--273.
+DOI: \texttt{10.1080/10618600.2019.1689985}.
+\end{thebibliography}
+\end{document}

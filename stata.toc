@@ -1,3 +1,3 @@
 v 3
 d Timing-of-events estimation
-p toehaz Multivariate timing-of-events models with correlated discrete frailty
+p toehaz Multivariate timing-of-events models and toehazselect (public beta)

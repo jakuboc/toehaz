@@ -9,6 +9,8 @@ The specification draws on two papers.
 
 The technical companion derives the likelihood, works through a subject’s exposure intervals, and documents the Stata options, starting values, constraints, and inference. [Read the PDF](docs/toehaz-companion.pdf) · [LaTeX source](docs/toehaz-companion.tex)
 
+The package also includes **`toehazselect` (public beta)**. It searches for the occupied cells of a joint frailty distribution and passes the selected cells to `toehaz` for estimation. [Five-type example](#selecting-the-frailty-distribution-public-beta) · [Selector companion (PDF)](docs/toehazselect-companion.pdf) · [LaTeX source](docs/toehazselect-companion.tex)
+
 ## Install
 
 In Stata 16.1 or later with Python, JAX, NumPy, and SciPy configured, run
@@ -19,6 +21,8 @@ net install toehaz, from("https://raw.githubusercontent.com/jakuboc/toehaz/main"
 ```
 
 To download the synthetic example do-files to your current working directory, run `net get toehaz, from("https://raw.githubusercontent.com/jakuboc/toehaz/main")`.
+
+The 0.6.0-beta.1 package includes the `toehaz` 0.5.3 estimator. Use `which toehazselect` to check the selector version. For offline installation, extract the package ZIP from the [beta release](https://github.com/jakuboc/toehaz/releases/tag/v0.6.0-beta.1) and use the extracted directory in `from()`. The same Python and `mlad` dependencies apply.
 
 ## Run the two-event example
 
@@ -72,6 +76,20 @@ cells and estimates four log odds relative to `p111`. The other three cells
 have exactly zero probability in `e(mixing)`. Use `constraints()` to fix a
 hazard-specific log-rate gap, such as `constraint define 1 [u1]_cons = -30`.
 The two options can be used together.
+
+## Selecting the frailty distribution (public beta)
+
+With three hazards, the joint distribution can occupy up to eight cells. The selector tries different sets of cells, estimates their shares and hazard-rate gaps, and fits the best support it found using `toehaz, support(...)`. The default `criterion(ll)` selects the smallest fitted support within `lltol()` of the highest observed total log likelihood. Use `criterion(bic)` to select by BIC.
+
+The [synthetic example](toehazselect_example.do) follows 1,000 accounts across three features. It recovers the five account types used to construct the data, with a share of 0.20 each. After downloading the examples, run:
+
+```stata
+do toehazselect_example.do
+matrix list e(mixing)
+matrix list e(search)
+```
+
+`e(search_converged)` reports whether a start spanning the candidate converged at every size through the requested cap. An inconclusive search can still return a converged final estimate. Check the `spanning` column of `e(search)` to see which sizes need another attempt. The standard errors condition on the selected cells and any gaps fixed at the floor. [Search and inference details](docs/toehazselect-companion.pdf)
 
 ## Model options
 
