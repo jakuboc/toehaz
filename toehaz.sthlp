@@ -324,7 +324,7 @@ van Ours (2013). It models welfare exit and first sanction in 17,055 spells
 from 15,350 men. It uses {cmd:subject(idnr)} to share frailty and
 {cmd:support(p10 p01)} to fit the two types in the paper. The do-file
 downloads the data, builds the duration and bonus windows, and compares
-the estimates with Table II.
+selected estimates with Table II.
 {browse "https://doi.org/10.1002/jae.1265":Journal article}.
 {browse "https://doi.org/10.15456/jae.2022320.0731102574":Replication archive}.
 

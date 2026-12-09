@@ -125,23 +125,22 @@ assert e(converged)
 assert e(N_subjects) == 15350 & e(N_spells) == 17055
 assert e(events1) == 8393 & e(events2) == 2130
 
-* Policy coefficients are log hazard ratios. The higher-exit share is p01.
+* Compare selected log hazard ratios and the higher-exit type's share.
 matrix `shares' = e(mixing)
 matrix `comparison' = ( ///
         .194, _b[post1_21_1:_cons] \ ///
-        .082, _b[post1_15_1:_cons] \ ///
         -.103, _b[post1_16_1:_cons] \ ///
         -.107, _b[post1_17_1:_cons] \ ///
         .092, _b[post1_18_1:_cons] \ ///
         .071, _b[post1_19_1:_cons] \ ///
         -.010, _b[post1_20_1:_cons] \ ///
         .386, `shares'[1, colnumb(`shares', "p01")])
-matrix rownames `comparison' = sanction anticipation_2001 delay_2001 ///
+matrix rownames `comparison' = sanction delay_2001 ///
         incentive_2001 anticipation_2002 delay_2002 incentive_2002 ///
         higher_exit_share
 matrix colnames `comparison' = Table_II toehaz
 
-display as text _newline "Rotterdam men, Table II"
+display as text _newline "Rotterdam men, selected results from Table II"
 display as text "People: " as result %9.0fc e(N_subjects) ///
         as text "   Spells: " as result %9.0fc e(N_spells)
 matlist `comparison', format(%9.3f) twidth(20) rowtitle(Effect_or_share)

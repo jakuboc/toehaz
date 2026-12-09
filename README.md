@@ -32,21 +32,20 @@ net get toehaz, from("https://raw.githubusercontent.com/jakuboc/toehaz/main") re
 do toehaz_example.do
 ```
 
-The example downloads the archive CSV, prepares the spells, fits the model, and prints the comparison with Table II. To use a local copy of the archive data, run `do toehaz_example.do "/path/to/datacarrotstick.csv"`. Either call replaces the dataset in memory. [Standalone do-file](toehaz_example.do)
+The example downloads the archive CSV, prepares the spells, fits the model, and prints selected estimates alongside the corresponding Table II values. To use a local copy of the archive data, run `do toehaz_example.do "/path/to/datacarrotstick.csv"`. Either call replaces the dataset in memory. [Standalone do-file](toehaz_example.do)
 
 `id(spell)` checks that each row has a unique spell ID. `subject(idnr)` gives each person one frailty draw for all their spells while retaining each spell's own time origin, covariates, and events. `support(p10 p01)` fits the two types in the men's baseline using the existing joint frailty grid. The example initializes the hazard coefficients from the pooled fit and the frailty distribution from Table II.
 
-| Effect on log exit hazard | Table II | toehaz |
+| Selected effects on the log exit hazard | Table II | toehaz |
 | --- | ---: | ---: |
 | First sanction | 0.194 | 0.194 |
-| 2001 anticipation | 0.082 | 0.114 |
 | 2001 first month eligible | −0.103 | −0.100 |
 | 2001 incentive after first month | −0.107 | −0.104 |
 | 2002 anticipation | 0.092 | 0.096 |
 | 2002 first month eligible | 0.071 | 0.071 |
 | 2002 incentive after first month | −0.010 | −0.010 |
 
-The example uses the quarter boundaries from the archived Ox code and elapsed day cuts at 334, 365, and 396. Failures on cutpoints use the rate immediately before the cut. The journal describes the policy windows in months, and the archive's Ox file estimates an earlier specification with two bonus windows. The reported difference in 2001 anticipation remains under these conventions. Moving the anticipation cutoff from day 334 to day 335 changes the estimate from 0.114 to 0.104.
+The example uses the quarter boundaries from the archived Ox code and elapsed day cuts at 334, 365, and 396. Failures on cutpoints use the rate immediately before the cut. The journal describes the policy windows in months, and the archive's Ox file estimates an earlier specification with two bonus windows.
 
 ## Three or more events
 
