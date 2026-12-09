@@ -1,4 +1,4 @@
-*! version 0.5.3 08dec2026
+*! version 0.6.0 09dec2026
 program define toehaz, eclass
         version 16.1
 
@@ -25,7 +25,8 @@ program define toehaz, eclass
         }
         syntax varlist(min=2 max=5 numeric) [if] [in], ///
                 FAILures(varlist min=`hazards' max=`hazards' numeric) ///
-                [ID(varname) `indexed' ORigin(varname numeric) ///
+                [ID(varname) SUBJect(varname) `indexed' ///
+                ORigin(varname numeric) ///
                 CALendar(string) TIES(string) FRAILty(string) ///
                 VCE(string) STARTS(integer 0) ITERate(integer 200) ///
                 STARTMethod(string) EMSteps(numlist integer >0 max=1) ///
@@ -52,6 +53,9 @@ program define toehaz, eclass
         markout `touse' `failures' `origin'
         if "`cluster'" != "" {
                 markout `touse' `cluster', strok
+        }
+        if "`subject'" != "" {
+                markout `touse' `subject', strok
         }
         if "`id'" != "" {
                 markout `touse' `id', strok
@@ -80,8 +84,35 @@ program define toehaz, eclass
                 quietly egen byte `tag' = tag(`id') if `touse'
                 capture assert `tag' == 1 if `touse'
                 if _rc {
-                        display as error "id() must identify one row per subject."
+                        display as error "id() must uniquely identify each spell."
                         exit 459
+                }
+        }
+        local subjects = `N'
+        if "`subject'" != "" {
+                tempvar person
+                quietly egen long `person' = group(`subject') if `touse'
+                quietly summarize `person' if `touse', meanonly
+                local subjects = r(max)
+
+                if "`cluster'" != "" {
+                        tempvar pair
+                        quietly egen byte `pair' = ///
+                                tag(`person' `cluster') if `touse'
+                        quietly count if `pair'
+                        if r(N) != `subjects' {
+                                display as error "Each subject must belong " ///
+                                        "to a single variance cluster."
+                                exit 459
+                        }
+                }
+                else if "`vcetype'" == "robust" {
+                        if `subjects' < 2 {
+                                display as error "Robust inference " ///
+                                        "requires at least two subjects."
+                                exit 459
+                        }
+                        local clusteropt cluster(`subject')
                 }
         }
         if "`frailty'" == "" {
@@ -130,7 +161,7 @@ program define toehaz, eclass
                         local fitfrailty none
                 }
         }
-        if ("`calendar'" == "") != ("`origin'" == "") | ///
+        if ("`calendar'" != "" & "`origin'" == "") | ///
                 !inlist("`calendar'", "", "year", "quarter", "month") {
                 display as error "Specify origin() with calendar(year," ///
                         " quarter, or month)."
@@ -356,6 +387,10 @@ program define toehaz, eclass
                 local extra `extra' `stop`j'' `fail`j''
                 local keys `keys' stop`j' fail`j'
         }
+        if `subjects' < `N' {
+                local extra `extra' `person'
+                local keys `keys' subject
+        }
         if "`origin'" != "" {
                 local extra `extra' `origin'
                 local keys `keys' origin
@@ -552,6 +587,11 @@ program define toehaz, eclass
                 ereturn local shiftcuts`j' "`shiftcuts`j''"
                 ereturn local closed`j' "`closed`j''"
         }
+        ereturn scalar N_spells = `N'
+        ereturn scalar N_subjects = `subjects'
+        ereturn scalar N = `subjects'
+        ereturn local subject "`subject'"
+        ereturn local id "`id'"
         ereturn scalar hazards = `hazards'
         ereturn local frailty "`frailty'"
         ereturn local startmethod "`startmethod'"
@@ -838,6 +878,9 @@ program define _toehaz_display
                 "   (" as result "`e(frailty)'" as text " frailty)"
         display as text "Subjects = " as result %9.0fc e(N) ///
                 as text "     Log likelihood = " as result %14.5f e(ll)
+        if "`e(subject)'" != "" {
+                display as text "Spells   = " as result %9.0fc e(N_spells)
+        }
         if !e(converged) {
                 display as error "Convergence was not achieved."
         }

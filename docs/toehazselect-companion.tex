@@ -2,12 +2,13 @@
 \documentclass[11pt,a4paper]{article}
 \usepackage[T1]{fontenc}
 \usepackage{amsmath}
+\usepackage[hidelinks]{hyperref}
 \setlength{\emergencystretch}{2em}
 
 \title{Selecting the support of a timing-of-events model\\
 with \texttt{toehazselect}}
 \author{}
-\date{Technical companion to the public beta, 0.6.0-beta.1\\8 December 2026}
+\date{Technical companion to the public beta, 0.6.0-beta.2\\9 December 2026}
 
 \begin{document}
 \maketitle
@@ -42,6 +43,15 @@ The selector estimates one gap per varying hazard. All types share its
 location. Write $S$ for the occupied cells. The number of mass points is
 $|S|$, and a hazard whose bit is constant on $S$ has its level absorbed in
 its intercept and its gap normalized to zero.
+
+With \texttt{subject(personid)}, let $s$ index the person's spells.
+In equation~\eqref{eq:component} below, sum the endpoint log-rate terms
+$E_i(\beta)$ over $s$ as well as over $j$. For each hazard $j$ replace
+$d^*_{ij}$ by $\sum_s d^*_{isj}$ and $\Theta^0_{ij}$ by
+$\sum_s\Theta^0_{isj}$. Each person supplies one row of class
+likelihoods. The support search and the final \texttt{toehaz} fit use
+the same grouping. With clustered inference, all fitted spells of a
+person must belong to one cluster.
 
 \section{Estimating the probabilities on a candidate}
 Let $A$ be a candidate set of cells and $\beta$ collect the structural
@@ -126,7 +136,9 @@ $\ell_k$ be the highest found with exactly $k$ occupied cells. The default,
 \]
 The tolerance is in total sample log-likelihood units. Raising it allows a
 larger loss in exchange for fewer cells. With \texttt{criterion(bic)} the
-selector minimizes $-2\ell + d\log N$ over the fits found. For a fit with
+selector minimizes $-2\ell + d\log N$ over the fits found. For repeated spells $N$ is the
+number of people, reported as \texttt{e(N\_subjects)}. The number of
+fitted spell rows is reported as \texttt{e(N\_spells)}. For a fit with
 $k$ occupied types, $d$ counts free structural coefficients, one gap for
 each varying margin (including a gap selected at the floor), and $k-1$
 probability parameters. This BIC is a descriptive complexity penalty for a
@@ -179,13 +191,12 @@ aggregates subject scores by cluster. Standard errors condition on the
 chosen support and fixed gaps, omitting uncertainty from selection.
 
 \section{A reproducible five-type example}
-The file \texttt{toehazselect\_example.do} creates 1,000 software accounts in
-31 organizations. The three events are a first alert, a first report, and a
-first export. Each of five types contains 200 accounts. For a bit equal
-to zero, the corresponding feature is used between days 0.8 and 1.2. For a
-bit equal to one, observation ends at day 100 without that event. This
-construction gives a sparse support and makes the floor checks visible.
-There are no trigger effects in this example.
+The \href{https://doi.org/10.1002/jae.1265}{Rotterdam} example uses
+\texttt{subject(idnr)} and a known two-cell support. To illustrate searching
+over cells, \texttt{toehazselect\_example.do} simulates 1,000 accounts of
+five equally frequent types across 31 organizations. A zero bit gives
+an event between days 0.8 and 1.2. A one bit gives censoring at day 100.
+There are three hazards and no triggers.
 \begin{verbatim}
 toehazselect t_alert t_report t_export, ///
     failures(d_alert d_report d_export) id(account) ///
@@ -206,13 +217,10 @@ $\widehat p_m$ & .20 & .20 & .20 & 0 & .20 & 0 & 0 & .20\\
 \hline
 \end{tabular}
 \end{center}
-Type \texttt{p001}, for instance, accounts for one fifth of the population.
-It uses alerts and reports early and has a fitted export rate
-$\exp(-30)$ times the higher export rate. All three hazard gaps reach the
-floor in this constructed example. Five cells attain the best likelihood
-within the default tolerance. The sixth through eighth cells add no
-detectable gain. The five positive probabilities imply four free log odds
-relative to \texttt{p111}.
+Type \texttt{p001} reports and alerts early. Its fitted export rate is
+$\exp(-30)$ times the higher rate. All three hazard gaps reach the floor.
+Five cells attain the best likelihood within the default tolerance.
+Their positive shares imply four log odds relative to \texttt{p111}.
 
 \begin{thebibliography}{9}
 \bibitem{abbring}

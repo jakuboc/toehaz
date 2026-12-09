@@ -216,8 +216,15 @@ def mlad_setup(data, progress=None):
         if progress:
             progress(completed, len(hazards))
     support = data.get("supportbits")
+    subject = data.get("subject")
     data.clear()
     data.update(equations)
+    if subject is not None:
+        _, first, owner = np.unique(
+            np.asarray(subject).ravel(), return_index=True, return_inverse=True
+        )
+        data["spell_owner"] = jnp.asarray(owner.ravel(), dtype=jnp.int32)
+        data["first_spell"] = jnp.asarray(first, dtype=jnp.int32)
     if support is not None and len(support) < 2 ** len(equations):
         data["supportbits"] = jnp.asarray(support, dtype=bool)
     global segment_counts
@@ -398,18 +405,36 @@ def _hazard_components(beta, X, M, operators=None):
     return sum(events), exposures, start
 
 
+def subject_totals(values, data):
+    """Sum spell contributions before integrating over the common type."""
+    if "spell_owner" not in data:
+        return values
+    return segment_sum(values, data["spell_owner"], data["first_spell"].size)
+
+
+def _row_contributions(values, wt, data):
+    if "first_spell" in data:
+        # mlad's score API expects a contribution for each estimation row.
+        rows = jnp.zeros_like(wt.ravel()).at[data["first_spell"]].set(values)
+        return wt.ravel() * rows
+    return wt.ravel() * values
+
+
 def python_lli(beta, X, wt, M):
     """One weighted joint log-likelihood per subject, in Stata sample order."""
     equations = _equations(M)
     count = len(equations)
     event_sum, exposures, start = _hazard_components(beta, X, M)
     if len(beta) == start:
-        return wt.ravel() * (event_sum - sum(exposures))
+        values = subject_totals(event_sum - sum(exposures), M)
+        return _row_contributions(values, wt, M)
 
+    event_sum = subject_totals(event_sum, M)
+    exposures = [subject_totals(H, M) for H in exposures]
     shifts = beta[start : start + count]
     logits = jnp.stack([b[0] for b in beta[start + count :]])
     high = [
-        eq["fail"] * u[0] - _scaled_exposure(H, u[0])
+        subject_totals(eq["fail"], M) * u[0] - _scaled_exposure(H, u[0])
         for eq, u, H in zip(equations, shifts, exposures)
     ]
     bits = M.get("supportbits")
@@ -420,7 +445,7 @@ def python_lli(beta, X, wt, M):
             jnp.logaddexp(-H + logp[0, j], h + logp[1, j])
             for j, (H, h) in enumerate(zip(exposures, high))
         ]
-        return wt.ravel() * (event_sum + sum(marginal))
+        return _row_contributions(event_sum + sum(marginal), wt, M)
 
     logp = log_softmax(jnp.append(logits, 0.0))
     if bits is None:
@@ -452,7 +477,7 @@ def python_lli(beta, X, wt, M):
             joint = joint + jnp.where(bits[:, j], h[:, None], -H[:, None])
         if not padded:
             joint = joint + logp
-    return wt.ravel() * (event_sum + logsumexp(joint, axis=1))
+    return _row_contributions(event_sum + logsumexp(joint, axis=1), wt, M)
 
 
 def python_ll(beta, X, wt, M):

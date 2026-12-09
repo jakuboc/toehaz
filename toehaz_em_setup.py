@@ -62,7 +62,11 @@ def _summaries(data, design, coefficients):
         raise ValueError(
             "EM requires the fitted no-frailty coefficient layout."
         )
-    return np.column_stack(exposure), np.column_stack(failures), event_sum
+    return (
+        np.asarray(ll.subject_totals(np.column_stack(exposure), data)),
+        np.asarray(ll.subject_totals(np.column_stack(failures), data)),
+        event_sum,
+    )
 
 
 def prepare(template, omit, cns, hazards, frailty, pooled_ll, supportbits=""):

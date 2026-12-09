@@ -105,7 +105,7 @@ def _structural_functions(data, design, operators=None):
     def components(b, X, M):
         blocks = jnp.split(b, ends)
         event, H, _ = ll._hazard_components(blocks, X, M, operators)
-        return event.sum(), jnp.stack(H, axis=1)
+        return event.sum(), ll.subject_totals(jnp.stack(H, axis=1), M)
 
     values = jax.jit(components)
 
@@ -163,12 +163,16 @@ def _independent_hazards(
         indices = np.concatenate([columns[b] for b in blocks])
         X = [design[0], *[design[b + 1] for b in blocks]]
         M = {ll._EQUATIONS[j]: equations[j] for j in which}
+        for key in ("first_spell", "spell_owner"):
+            if key in data:
+                M[key] = data[key]
         subset = None if operators is None else [operators[j] for j in which]
         summary, gradient, linearize = _structural_functions(M, X, subset)
         start = base[indices]
         event, exposure = summary(start)
         constant_ll = pooled_ll - (event - exposure.sum())
         failures = np.column_stack([equations[j]["fail"] for j in which])
+        failures = np.asarray(ll.subject_totals(failures, M))
         model = search_engine.Profile(
             start,
             covariance[np.ix_(indices, indices)],
@@ -222,6 +226,7 @@ def run():
     failures = np.column_stack(
         [np.asarray(e["fail"]) for e in ll._equations(data)]
     )
+    failures = np.asarray(ll.subject_totals(failures, data))
     beta = base[active]
     event, H = summary(beta)
     if abs(event - H.sum() - float(local("poolll"))) > 1e-6 + 1e-11 * abs(

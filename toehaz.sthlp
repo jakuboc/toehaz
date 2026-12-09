@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 0.5.3 08dec2026}{...}
+{* *! version 0.6.0 09dec2026}{...}
 {title:toehaz}
 
 {pstd}
@@ -12,7 +12,7 @@ log likelihood, automatic gradient, and automatic Hessian.
 {p 8 12 2}
 {cmd:toehaz} {it:time1 time2 [time3 ... timeK]} {ifin}{cmd:,}
 {cmd:failures(}{it:d1 d2 [d3 ... dK]}{cmd:)}
-[{cmd:id(}{it:idvar}{cmd:)}
+[{cmd:id(}{it:spellid}{cmd:)} {cmd:subject(}{it:personid}{cmd:)}
 {cmd:x}{it:j}{cmd:(}{it:fvvarlist}{cmd:)}
 {cmd:duration}{it:j}{cmd:(}{it:numlist}{cmd:)}
 {cmd:durint}{it:j}{cmd:(}{it:fvvarlist}{cmd:)}
@@ -37,11 +37,11 @@ time variable in the same order. No equation-count option is required.
 {title:Data and risk sets}
 
 {pstd}
-Supply one row per subject. Each time is elapsed time from a common origin
+Supply one row per spell. Each time is elapsed time from a common spell origin
 to that process's first event or right censoring. All processes start at
 risk at time zero. Failures are coded 1 and censoring 0. {cmd:id()} checks
 uniqueness in the estimation sample. Missing times, failure indicators,
-covariates, calendar origins, or specified IDs exclude the entire subject.
+covariates, calendar origins, or specified IDs exclude that spell.
 A missing external trigger time means the trigger never occurred during the
 relevant follow-up. Supply complete external histories for that interpretation.
 
@@ -51,7 +51,7 @@ risk interval. By default, if event 2 is censored earlier, hazard 1 also
 stops there and a later hazard-1 failure becomes censored. The same rule
 applies to each link in any direction. With several modeled triggers,
 follow-up ends at the earliest loss of monitoring of an open trigger
-source. Each subject is counted once per shortened hazard. An observed
+source. Each spell is counted once per shortened hazard. An observed
 source event can still affect another hazard when the source's own
 likelihood contribution was shortened by loss of a different history.
 
@@ -66,6 +66,26 @@ If some accounts leave the study earlier, account for those observation
 limits in the supplied follow-up times. When
 a terminal event ends another process's risk period, encode that end in the
 receiving process's time and failure indicator.
+
+{title:Repeated spells}
+
+{pstd}
+{cmd:subject(personid)} groups the rows sharing one latent type. A numeric
+or string identifier is accepted. The optional {cmd:id(spellid)} checks
+uniqueness of spell records. Without {cmd:subject()}, each row draws its
+own type. Covariates, triggers, failures and elapsed clocks are spell-specific.
+The model conditions on spell entries and treats spells as independent given
+the common type and their modeled histories.
+
+{pstd}
+For person i and type m, multiply the conditional likelihoods of all observed
+spells, then average the product using the estimated type probabilities.
+{cmd:frailty(independent)} factors the distribution across hazards while
+sharing each hazard's draw across spells. {cmd:vce(robust)} uses one score
+per person. With {cmd:vce(cluster group)}, each person must belong to one
+group in the estimation sample. With {cmd:frailty(none)}, grouping changes
+the scores used for inference, while the fitted likelihood and coefficients
+are the pooled ones.
 
 {title:Hazard specification}
 
@@ -92,9 +112,9 @@ equation's intercept is the band change at score zero. Factor-variable
 notation and multiple covariates are supported.
 
 {phang}
-{cmd:origin()} takes the Stata daily date for day zero and requires
-{cmd:calendar(year)}, {cmd:calendar(quarter)}, or {cmd:calendar(month)}.
-All times and cutpoints must then be in days. Exposure splits on actual
+{cmd:origin()} records spell entry on a common time scale in the units of
+the durations. With {cmd:calendar(year)}, {cmd:calendar(quarter)}, or
+{cmd:calendar(month)}, supply Stata daily dates and measure time in days. Exposure splits on actual
 calendar boundaries. An event on January 1 uses the new year's coefficient.
 The earliest observed period is the reference separately in each equation.
 Examples of coefficient names are {cmd:[cal2020_1]_cons} and
@@ -284,8 +304,8 @@ a version of {cmd:mlad} supporting {cmd:scoretype(direct)}, such as the
 {cmd:vce(cluster groupvar)} sums those scores within each group before
 forming the sandwich and applies the G/(G-1) correction for G groups.
 The cluster identifier can be numeric or string. Missing cluster identifiers
-exclude a subject before sample checks and grid construction. At least two
-observed clusters are required. {cmd:id()} identifies the subject row and
+exclude a spell before sample checks and grid construction. At least two
+observed clusters are required. {cmd:id()} identifies the spell row and
 can be used alongside {cmd:vce(cluster groupvar)}.
 {cmd:iterate()} defaults to 200 per start. Mixtures with tiny cell shares,
 coincident support points, or nearly collinear calendar and duration effects
@@ -298,24 +318,19 @@ shares, the covariance, and the available failures and exposure in each band.
 Use {help toehazselect} (public beta) to search over joint frailty
 supports and estimate the selected model with {cmd:toehaz}.
 
-{pstd}The example do-file simulates 4,500 accounts from signup to first
-alert and first report, with follow-up ending at 270 days. The two first
-uses can occur in either order. Estimate a two-way model with a separate
-coefficient for each direction before and after 30 days of post-event
-exposure.{p_end}
-{phang2}{cmd:toehaz t_alert t_report, failures(d_alert d_report) id(id) x1(i.team) x2(i.team) origin(signup) calendar(year) duration1(60 150) duration2(90) shift1(other) shiftcuts1(30) shift2(other) shiftcuts2(30) frailty(joint) starts(3) nolog}{p_end}
+{pstd}
+The main example fits the men's baseline in Table II of van der Klaauw and
+van Ours (2013). It models welfare exit and first sanction in 17,055 spells
+from 15,350 men. It uses {cmd:subject(idnr)} to share frailty and
+{cmd:support(p10 p01)} to fit the two types in the paper. The do-file
+downloads the data, builds the duration and bonus windows, and compares
+the estimates with Table II.
+{browse "https://doi.org/10.1002/jae.1265":Journal article}.
+{browse "https://doi.org/10.15456/jae.2022320.0731102574":Replication archive}.
 
-{pstd}Alert hazard ratio during the first 30 days after a report, relative
-to the pre-report rate{p_end}
-{phang2}{cmd:lincom [post1_1_1]_cons, eform}{p_end}
-
-{pstd}A one-way specification in which only the alert hazard shifts after
-the other event{p_end}
-{phang2}{cmd:toehaz t_alert t_report, failures(d_alert d_report) id(id) x1(i.team) x2(i.team) shift1(other) shiftcuts1(30) shift2(none)}{p_end}
-
-{pstd}From the checkout, run the simulated example in a fresh session with
-{cmd:do toehaz_example.do}. After net installation, download the example do-files to your working
-directory with {cmd:net get toehaz, from("https://raw.githubusercontent.com/jakuboc/toehaz/main")}.{p_end}
+{phang2}{cmd:net get toehaz, from("https://raw.githubusercontent.com/jakuboc/toehaz/main") replace}{p_end}
+{phang2}{cmd:do toehaz_example.do}{p_end}
+{phang2}{cmd:do toehaz_example.do "/path/to/datacarrotstick.csv"}{p_end}
 
 {pstd}
 The second do-file, {cmd:toehaz_three_example.do}, simulates invitation,
@@ -330,6 +345,9 @@ invitation. Both earlier events can affect reporting.
 {cmd:e(hazards)} is the number of modeled hazards.
 {cmd:e(b)}, {cmd:e(V)}, {cmd:e(N)}, {cmd:e(ll)}, {cmd:e(converged)}, and
 {cmd:e(sample)} describe the selected fit.
+{cmd:e(N)} and {cmd:e(N_subjects)} count people, {cmd:e(N_spells)} counts
+rows, and {cmd:e(sample)} marks spells. The identifier names are stored in
+{cmd:e(subject)} and {cmd:e(id)} when specified.
 {cmd:e(events1)}, {cmd:e(events2)}, {cmd:e(shortened1)}, and
 {cmd:e(shortened2)} describe effective follow-up. Every numbered result extends through hazard K.
 {cmd:e(durint1)}, {cmd:e(durint2)}, {cmd:e(shiftstops1)}, and
@@ -354,7 +372,7 @@ of accepted updates for each start. {cmd:e(cmdline)} records the specification.
 {pstd}
 This release fits two to five first-event processes with a shared follow-up origin,
 baseline covariates, arbitrary observed trigger lists, and calendar and
-duration effects. Each row contributes one joint likelihood and one frailty draw. A
+duration effects. The frailty draw applies to the unit specified by {cmd:subject()}. A
 cluster identifier changes the covariance estimate. A shared event that
 should contribute once per cluster requires a cluster-level likelihood.
-Recurrent events and delayed entry require different risk sets.
+Repeated occurrences within a spell and delayed entry require different risk sets.

@@ -244,11 +244,12 @@ def em_warmup(
     if (
         not np.isfinite(H).all()
         or np.any(H < 0)
-        or not np.all((d == 0) | (d == 1))
+        or not np.isfinite(d).all()
+        or np.any((d < 0) | (d != np.floor(d)))
     ):
         raise ValueError(
             "Warm-up requires finite nonnegative exposures and "
-            "binary failures."
+            "nonnegative integer failure counts."
         )
     if not isinstance(steps, (int, np.integer)) or steps < 0:
         raise ValueError("Invalid number of EM steps.")

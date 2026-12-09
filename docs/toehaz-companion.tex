@@ -2,11 +2,12 @@
 \documentclass[11pt,a4paper]{article}
 \usepackage[T1]{fontenc}
 \usepackage{amsmath}
+\usepackage[hidelinks]{hyperref}
 \setlength{\emergencystretch}{2em}
 
 \title{Timing-of-events models with \texttt{toehaz}}
 \author{}
-\date{Technical companion to version 0.5.3\\8 December 2026}
+\date{Technical companion to version 0.6.0\\9 December 2026}
 
 \begin{document}
 
@@ -18,7 +19,8 @@ common time origin. Each hazard can respond to the realized timing of other
 events, and the latent log hazards can be correlated across equations.
 This companion derives the subject likelihood, gives the conventions for
 censoring and tied events, and documents estimation and inference. Two
-reproducible examples connect the model parameters to Stata's output.
+reproducible examples connect the model parameters to Stata's output,
+including the men's Rotterdam baseline with repeated welfare spells.
 \end{abstract}
 
 \tableofcontents
@@ -160,8 +162,8 @@ cannot affect an earlier-ranked failure on that date.
 The likelihood conditions on covariates and treats censoring as ignorable
 under the specified observation scheme. Encode an absorbing event that ends
 another process's risk in that process's input time and failure indicator.
-Each process starts at the common origin. A process entering risk at a later
-event, recurrent spells, and observations known only to fall inside intervals
+Within a spell each process starts at the common origin. Entry into risk at a
+later event, repeated events within a spell, and interval-censored times
 require other risk sets or likelihood contributions. Ordering rounded dates is
 a modeling assumption about within-date history.
 
@@ -197,6 +199,31 @@ with conditioning arguments suppressed in $f_j(t)$. The exit integral splits
 at $t_s$. If sanction observation instead ends at exit without a sanction,
 use sanction survival through $t_u$ and the pre-sanction exit density. A
 modeled event that also triggers another rate enters once as a failure.
+
+\subsection*{Sharing a draw across spells}
+With \texttt{subject(personid)}, index the spells of person $i$ by
+$s=1,\ldots,S_i$. Use the spell's own entry date, covariates, triggers,
+duration clocks, and effective observation windows in
+equation~\eqref{eq:contrib}. The model conditions on spell entries and
+treats the spell histories as independent given the common type and the
+modeled covariates and histories. With type probabilities $p_m$ the
+person's likelihood is
+\[
+  L_i=\sum_m p_m\prod_{s=1}^{S_i}\prod_{j=1}^K L_{isj}(v_j(m)).
+\]
+Let $D_{ij}=\sum_s d^*_{isj}$ and
+$H_{ij}=\sum_s\Theta^0_{isj}$ denote effective failures and integrated
+baseline hazards. Define
+$E_i=\sum_{s,j}d^*_{isj}\log\theta^0_{isj}(y^*_{isj})$.
+The conditional log likelihood is
+\[
+  E_i+\sum_j\{D_{ij}v_j(m)-e^{v_j(m)}H_{ij}\}.
+\]
+This form lets the evaluator sum observed exposure across spells before
+mixing. In the EM step the posterior weights are formed from the
+whole person's history and apply to all $D_{ij}$ and $H_{ij}$. The
+factorization for independent frailty holds after summing across spells
+within each hazard.
 
 \subsection*{One subject, six exposure intervals}
 Suppose day zero is 28 December 2021, the reference hazard is 0.01 per day,
@@ -401,6 +428,9 @@ sandwich in the \texttt{mlad} fork is
 With \texttt{vce(robust)}, each subject is a unit and $M=N$. With
 \texttt{vce(cluster firm)}, $M$ is the number of firms with observations in the
 estimation sample. Scores are added within firm before the outer product.
+With \texttt{subject()}, the score differentiates the integrated likelihood
+of all the person's spells. All fitted spells of a person must belong to one
+cluster.
 Even for a pooled fit, the sandwich can therefore have cross-equation
 covariances. Cluster inference requires at least two observed clusters.
 A shared event intended to contribute just once per firm requires a likelihood
@@ -430,6 +460,9 @@ interactions are allowed in covariate lists.
 \begin{description}
 \item[{\texttt{failures()}, \texttt{id()}}] One 0/1 failure per time, in matching order.
 The optional ID must uniquely identify estimation rows.
+\item[{\texttt{subject()}}] Subject identifier common to all spells sharing
+a latent type. Numeric and string identifiers are supported. Without
+\texttt{subject()}, one spell is one subject.
 \item[{\texttt{x}$j$\texttt{()}}] Subject-level regressors for one hazard. An intercept
 is included. An empty list gives an intercept-only baseline predictor.
 \item[{\texttt{duration}$j$\texttt{()}}] Increasing positive elapsed-time cuts. Omission
@@ -437,8 +470,8 @@ gives one baseline duration band. Stata creates the later-band equations.
 \item[{\texttt{durint}$j$\texttt{()}}] Interact the listed variables with each later
 duration band. Requires duration cuts. Include their main effects in
 \texttt{x}$j$\texttt{()} when a first-band slope is desired.
-\item[{\texttt{origin()}, \texttt{calendar()}}] Supply together. Origin is the Stata daily
-date corresponding to elapsed time zero. Use \texttt{year}, \texttt{quarter}, or
+\item[{\texttt{origin()}, \texttt{calendar()}}] Origin gives spell entry on a
+common time scale. Calendar effects require the Stata daily date at entry. Use \texttt{year}, \texttt{quarter}, or
 \texttt{month} and measure elapsed times and cuts in days.
 \item[{\texttt{shift}$j$\texttt{()}}] Ordered list of \texttt{@k} or numeric trigger-time
 variables. Use \texttt{none} alone to suppress shifts. Two hazards default to
@@ -477,34 +510,45 @@ sets the displayed confidence level (Stata's configured level by default).
 \end{description}
 
 \section{Worked fits and stored results}\label{sec:results}
-Both example do-files in the repository generate their data from fixed random
-seeds. They clear the dataset when they begin. Use Stata 16.1 or later with
-a configured Python environment containing JAX, NumPy and SciPy, together
-with the \texttt{mlad} fork.
+Use Stata 16.1 or later with a configured Python environment containing
+JAX, NumPy and SciPy, together with the \texttt{mlad} fork.
 The fork's direct subject scores support robust and clustered inference.
-Installation commands appear in the README at \texttt{github.com/jakuboc/toehaz}.
+The installation commands are in the \href{https://github.com/jakuboc/toehaz}{repository}.
 
-\subsection*{Two hazards with reciprocal effects}
-In \texttt{toehaz\_example.do}, 4,500 simulated accounts are followed for 270 days
-from signup. The first alert may change the report rate and the first report
-may change the alert rate. With the generated variables in memory, run
-{\small
-\begin{verbatim}
-toehaz t_alert t_report, failures(d_alert d_report) id(id) ///
-    x1(i.team) x2(i.team) origin(signup) calendar(year) ///
-    duration1(60 150) duration2(90) ///
-    shift1(other) shiftcuts1(30) shift2(other) shiftcuts2(30) ///
-    frailty(joint) starts(3) nolog
+\subsection*{Rotterdam welfare spells}
+The default do-file, \texttt{toehaz\_example.do}, reproduces the men's
+baseline in Table II of van der Klaauw and van Ours \cite{rotterdam}.
+It uses the \href{https://doi.org/10.15456/jae.2022320.0731102574}{replication
+archive}. Pass a local path to \texttt{datacarrotstick.csv} as the first
+argument for an offline run. The file prepares the estimation sample and
+replaces the data in memory.
 
-lincom [post1_1_1]_cons, eform
-lincom [post1_1_2]_cons, eform
-\end{verbatim}
-}
-The first contrast estimates the alert rate ratio during the first 30 days
-after a report. The second uses the period from day 30 onward. In the
-supplied simulation these ratios are 2.00 and 1.20. Version 0.5.0 gives
-2.055 and 1.227, respectively, and $\ell=-43{,}674.29344$.
-Each contrast uses the pre-report rate as its reference.
+The two processes are exit from welfare to any destination and first
+sanction. A first sanction shifts the exit rate thereafter. The
+sanction equation ends at the first sanction or, for unsanctioned
+spells, at the end of observation of welfare receipt.
+The data supply 17,055 spells from 15,350 men.
+\texttt{id(spell)} checks uniqueness, and \texttt{subject(idnr)} shares
+frailty across the spells of the same person. \texttt{support(p10 p01)}
+restricts the joint mixture to two types. The demonstration uses the
+pooled hazard coefficients and the Table II support and shares
+to start the optimization.
+
+The policy has three windows per year in 2001 and 2002. The external
+triggers are the intersections of the policy years and the elapsed
+duration intervals $(334,365]$, $(365,396]$, and $(396,\infty)$.
+The do-file encodes those intersections and the archived calendar
+quarters with \texttt{shift()} and \texttt{shiftstops()}. It moves a
+failure on a cutpoint back by $10^{-8}$ days to evaluate the rate on
+the left. The sanction shift uses the original observed time.
+
+The sanction log-rate shift is 0.194 and the log likelihood is
+approximately $-82{,}889.420$. Six of the seven policy coefficients
+differ from Table II by less than 0.01. The 2001 anticipation term is
+0.114 in the fit and 0.082 in the paper. Moving the anticipation
+cutoff from day 334 to day 335 gives 0.104. The published model
+defines the windows in months and the archived Ox example has two
+bonus windows.
 
 \subsection*{Three clocks starting at signup}
 In \texttt{toehaz\_three\_example.do}, 3,500 accounts are grouped into
@@ -534,8 +578,9 @@ log likelihood is $-47{,}633.79616$. To try the pooled warm-up, replace
 \item[Estimates.] \texttt{e(b)} gives the coefficients, \texttt{e(V)} their
 covariance, and \texttt{e(ll)} the maximized log likelihood or the value at
 the selected iterate.
-\item[Sample.] Identify the estimation rows with \texttt{e(sample)} and their
-number with \texttt{e(N)}. The flag \texttt{e(converged)} equals one if the
+\item[Sample.] Identify the estimation rows with \texttt{e(sample)} and count
+them with \texttt{e(N\_spells)}. Both \texttt{e(N)} and
+\texttt{e(N\_subjects)} count people. The flag \texttt{e(converged)} equals one if the
 selected run converged.
 \item[Starts.] Each row of \texttt{e(starts)} reports a trial's log likelihood
 (\texttt{ll}), convergence flag (\texttt{converged}), and return code
@@ -552,7 +597,7 @@ mixture also returns the scalar \texttt{e(rho)}. With \texttt{support()},
 reference cell, \texttt{e(points)} counts the retained cells, and
 \texttt{e(gaps)} records the hazard-specific log-rate differences.
 \item[Follow-up.] The number of effective failures in hazard 1 is given by
-\texttt{e(events1)}. For this hazard, \texttt{e(shortened1)} counts subjects
+\texttt{e(events1)}. For this hazard, \texttt{e(shortened1)} counts spell rows
 whose follow-up was shortened and
 \texttt{e(segments1)} counts positive-width exposure intervals. Replace
 the suffix 1 by the hazard number for the other equations.
@@ -596,6 +641,13 @@ A Method for Minimizing the Impact of Distributional Assumptions in
 Econometric Models for Duration Data.
 \emph{Econometrica} 52(2), 271--320.
 DOI: \texttt{10.2307/1911491}.
+
+\bibitem{rotterdam}
+van der Klaauw, B., and J. C. van Ours (2013).
+Carrot and Stick: How Re-Employment Bonuses and Benefit Sanctions
+Affect Exit Rates from Welfare.
+\emph{Journal of Applied Econometrics} 28(2), 275--296.
+\href{https://doi.org/10.1002/jae.1265}{DOI 10.1002/jae.1265}.
 
 \bibitem{sanctions}
 van den Berg, G. J., B. van der Klaauw, and J. C. van Ours (2004).

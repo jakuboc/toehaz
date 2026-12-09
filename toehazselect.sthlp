@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 0.6.0-beta.1 08dec2026}{...}
+{* *! version 0.6.0-beta.2 09dec2026}{...}
 {title:toehazselect (public beta)}
 
 {pstd}
@@ -23,6 +23,13 @@ on the selected support and any gaps fixed at the floor.
 {cmd:exclude(}{it:cellnames}{cmd:)} {cmd:floor(}{it:#}{cmd:)}
 {cmd:floortol(}{it:#}{cmd:)} {cmd:iterate(}{it:#}{cmd:)}
 {cmd:trace} {cmd:nolog} {cmd:level(}{it:#}{cmd:)}]
+
+{pstd}
+With {cmd:subject(personid)}, the pooled fit, forward and backward searches,
+and final {cmd:toehaz} fit share the person's type across all their spells.
+The BIC sample size counts people. Add {cmd:id(spellid)} to verify spell
+uniqueness. {cmd:e(N_subjects)} counts people and {cmd:e(N_spells)} counts
+estimation rows.
 
 {title:Model and search}
 
