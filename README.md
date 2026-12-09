@@ -2,10 +2,11 @@
 
 `toehaz` is a Stata command for estimating how the first occurrence of one event changes the hazard of another. It fits two to five piecewise-exponential hazards jointly from a common time origin. Each can have its own covariates, baseline duration bands, calendar effects, and changes in the hazard after an event. The default model allows unobserved propensities for the events to be correlated. Use `subject()` to share a person's frailty across repeated spells.
 
-The specification draws on two papers.
+**References**
 
 - **Event timing and treatment effects.** Jaap H. Abbring and Gerard J. van den Berg (2003), “The Nonparametric Identification of Treatment Effects in Duration Models,” *Econometrica* 71(5), 1491–1517. [DOI](https://doi.org/10.1111/1468-0262.00456)
 - **Discrete unobserved heterogeneity.** James Heckman and Burton Singer (1984), “A Method for Minimizing the Impact of Distributional Assumptions in Econometric Models for Duration Data,” *Econometrica* 52(2), 271–320. `toehaz` uses two support values per hazard and estimates the mixing probabilities. [DOI](https://doi.org/10.2307/1911491)
+- **Rotterdam replication.** Bas van der Klaauw and Jan C. van Ours (2013), “Carrot and Stick: How Re-Employment Bonuses and Benefit Sanctions Affect Exit Rates from Welfare,” *Journal of Applied Econometrics* 28(2), 275–296. [DOI](https://doi.org/10.1002/jae.1265)
 
 The technical companion derives the likelihood, works through a subject’s exposure intervals, and documents the Stata options, starting values, constraints, and inference. [Read the PDF](docs/toehaz-companion.pdf) · [LaTeX source](docs/toehaz-companion.tex)
 
