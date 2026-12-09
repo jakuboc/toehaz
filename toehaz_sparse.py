@@ -13,19 +13,28 @@ except ImportError:
     Primitive = None
 
 
-FULL_AD = (Primitive is not None and hasattr(jax, "pure_callback")
-           and hasattr(mlir, "register_lowering") and hasattr(mlir, "lower_fun")
-           and hasattr(ad, "primitive_jvps") and hasattr(ad, "primitive_transposes")
-           and hasattr(ad, "Zero") and hasattr(ad, "is_undefined_primal")
-           and hasattr(batching, "primitive_batchers"))
+FULL_AD = (
+    Primitive is not None
+    and hasattr(jax, "pure_callback")
+    and hasattr(mlir, "register_lowering")
+    and hasattr(mlir, "lower_fun")
+    and hasattr(ad, "primitive_jvps")
+    and hasattr(ad, "primitive_transposes")
+    and hasattr(ad, "Zero")
+    and hasattr(ad, "is_undefined_primal")
+    and hasattr(batching, "primitive_batchers")
+)
 
 
 def _multiply(x, values, columns, rows, tvalues, tcolumns, trows, *, shape):
     out = jax.ShapeDtypeStruct((shape[0], *x.shape[1:]), x.dtype)
 
     def product(v, data, indices, indptr):
-        matrix = csr_matrix((np.asarray(data), np.asarray(indices), np.asarray(indptr)),
-                            shape=shape, copy=False)
+        matrix = csr_matrix(
+            (np.asarray(data), np.asarray(indices), np.asarray(indptr)),
+            shape=shape,
+            copy=False,
+        )
         result = matrix.dot(np.asarray(v).reshape(shape[1], -1))
         return result.reshape(out.shape).astype(out.dtype, copy=False)
 
@@ -50,8 +59,13 @@ def _jvp(primals, tangents, *, shape):
 def _transpose(cotangent, x, *buffers, shape):
     dx = None
     if ad.is_undefined_primal(x):
-        dx = (ad.Zero(x.aval) if isinstance(cotangent, ad.Zero) else
-              _matmul.bind(cotangent, *buffers[3:], *buffers[:3], shape=shape[::-1]))
+        dx = (
+            ad.Zero(x.aval)
+            if isinstance(cotangent, ad.Zero)
+            else _matmul.bind(
+                cotangent, *buffers[3:], *buffers[:3], shape=shape[::-1]
+            )
+        )
     return (dx, None, None, None, None, None, None)
 
 
@@ -59,8 +73,10 @@ def _batch(args, axes, *, shape):
     x, *buffers = args
     axis, *fixed = axes
     if any(a is not None for a in fixed):
-        raise ValueError("Sparse hazard designs must be fixed across derivative directions")
-    # Multiply all directions in one call when forming a Hessian or score matrix.
+        raise ValueError(
+            "Sparse hazard designs must be fixed across derivative directions"
+        )
+    # Multiply all directions together for Hessians and score matrices.
     x = jnp.moveaxis(x, axis, -1)
     return _matmul.bind(x, *buffers, shape=shape), x.ndim - 1
 
@@ -69,7 +85,9 @@ if FULL_AD:
     _matmul = Primitive("toehaz_fixed_sparse_product")
     _matmul.def_impl(_multiply)
     _matmul.def_abstract_eval(_abstract)
-    mlir.register_lowering(_matmul, mlir.lower_fun(_multiply, multiple_results=False))
+    mlir.register_lowering(
+        _matmul, mlir.lower_fun(_multiply, multiple_results=False)
+    )
     ad.primitive_jvps[_matmul] = _jvp
     ad.primitive_transposes[_matmul] = _transpose
     batching.primitive_batchers[_matmul] = _batch
@@ -77,12 +95,15 @@ if FULL_AD:
 
 @jax.tree_util.register_pytree_node_class
 class SparseMap:
-    """Pass CSR buffers as fit inputs so compiled functions never retain a sample."""
+    """Pass CSR buffers as inputs to avoid retaining the sample."""
 
     def __init__(self, matrix):
         self.shape = matrix.shape
-        self.buffers = tuple(jnp.asarray(v) for a in (matrix, matrix.T.tocsr())
-                             for v in (a.data, a.indices, a.indptr))
+        self.buffers = tuple(
+            jnp.asarray(v)
+            for a in (matrix, matrix.T.tocsr())
+            for v in (a.data, a.indices, a.indptr)
+        )
 
     def tree_flatten(self):
         return self.buffers, self.shape
@@ -98,7 +119,7 @@ class SparseMap:
 
 
 def operators(eq, design, wrap):
-    """Build the baseline and exposure products only where sparsity is useful."""
+    """Build sparse products for suitable baseline and exposure matrices."""
     baseline = integral = None
     if design.size >= 100000:
         host = np.asarray(design)
@@ -109,12 +130,18 @@ def operators(eq, design, wrap):
         owner = np.asarray(eq["owner"])
         # Positive-length segments are already in subject order. Empty rows
         # retain subjects whose time at risk is zero.
-        dtype = np.int64 if max(n, m, owner.size) > np.iinfo(np.int32).max else np.int32
+        dtype = (
+            np.int64
+            if max(n, m, owner.size) > np.iinfo(np.int32).max
+            else np.int32
+        )
         row = np.empty(n + 1, dtype=dtype)
         row[0] = 0
         np.cumsum(np.bincount(owner, minlength=n), out=row[1:])
-        exposure = csr_matrix((np.asarray(eq["width"]), np.asarray(eq["segment"]), row),
-                              shape=(n, m))
+        exposure = csr_matrix(
+            (np.asarray(eq["width"]), np.asarray(eq["segment"]), row),
+            shape=(n, m),
+        )
         integral = wrap(exposure)
     return baseline, integral
 

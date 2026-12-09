@@ -495,12 +495,16 @@ program define toehaz, eclass
         }
 
         * Make modules discoverable when using a checkout via adopath.
-        python: import os, sys
+        python: import os
+        python: import sys
         python: from sfi import Macro
         python: _toehaz_oldpath = sys.path.copy()
-        python: sys.path[:0] = [os.path.dirname(os.path.abspath( ///
-                os.path.expanduser(Macro.getLocal(p)))) ///
-                for p in ("llpath", "utilpath", "setuppath") if Macro.getLocal(p)]
+        python: sys.path[:0] = [ ///
+                os.path.dirname(os.path.abspath( ///
+                        os.path.expanduser(Macro.getLocal(p)))) ///
+                for p in ("llpath", "utilpath", "setuppath") ///
+                if Macro.getLocal(p) ///
+        ]
 
         local show = cond(c(noisily), "noisily", "quietly")
         capture `show' {
@@ -677,10 +681,15 @@ program define _toehaz_run, eclass
                 local labels
                 matrix `template' = `pooled', `tail'
                 python: import toehaz_em_setup
-                python: toehaz_em_setup.prepare(Macro.getLocal("template"), ///
-                        Macro.getLocal("omit"), Macro.getLocal("cns"), ///
-                        int(Macro.getLocal("hazards")), Macro.getLocal("frailty"), ///
-                        float(Macro.getLocal("pooled_ll")), Macro.getLocal("supportbits"))
+                python: toehaz_em_setup.prepare( ///
+                        Macro.getLocal("template"), ///
+                        Macro.getLocal("omit"), ///
+                        Macro.getLocal("cns"), ///
+                        int(Macro.getLocal("hazards")), ///
+                        Macro.getLocal("frailty"), ///
+                        float(Macro.getLocal("pooled_ll")), ///
+                        Macro.getLocal("supportbits") ///
+                )
 
                 matrix `emhistory' = J(`starts', 3, .)
                 matrix colnames `emhistory' = ll_initial ll_warm steps

@@ -1,12 +1,12 @@
-"""Use the pooled mlad fit's estimation sample and exact integrated hazards for EM."""
+"""Set up EM using the pooled mlad sample and integrated hazards."""
 
 import importlib
 import itertools
 
 import numpy as np
 
-import toehaz_ll as ll
 import toehaz_em
+import toehaz_ll as ll
 
 # mlad reloads its setup on each pooled fit. Follow the active ado path when
 # a Stata session switches installations or picks up an updated EM helper.
@@ -39,7 +39,9 @@ def _summaries(data, design, coefficients):
 
     widths = [x.shape[1] for x in design[1:]]
     if sum(widths) != coefficients.size:
-        raise ValueError("The pooled design and active Stata coefficients disagree.")
+        raise ValueError(
+            "The pooled design and active Stata coefficients disagree."
+        )
     beta = np.split(coefficients, np.cumsum(widths)[:-1])
     equations = ll._equations(data)
     event_sum = 0.0
@@ -49,18 +51,22 @@ def _summaries(data, design, coefficients):
     for j, eq in enumerate(equations):
         stop = start + eq["terms"].size
         xb = design[j + 1] @ beta[j]
-        event, total = hazard(xb, beta[start:stop], design[start+1:stop+1], eq)
+        event, total = hazard(
+            xb, beta[start:stop], design[start + 1 : stop + 1], eq
+        )
         event_sum += np.asarray(event).sum()
         exposure.append(np.asarray(total))
         failures.append(np.asarray(eq["fail"]))
         start = stop
     if start != len(beta):
-        raise ValueError("EM requires the fitted no-frailty coefficient layout.")
+        raise ValueError(
+            "EM requires the fitted no-frailty coefficient layout."
+        )
     return np.column_stack(exposure), np.column_stack(failures), event_sum
 
 
 def prepare(template, omit, cns, hazards, frailty, pooled_ll, supportbits=""):
-    """Align the pooled design and Stata's full linear restrictions once per fit."""
+    """Align the pooled design with Stata's restrictions once per fit."""
     from sfi import Matrix
 
     global _design, _prepared
@@ -69,14 +75,18 @@ def prepare(template, omit, cns, hazards, frailty, pooled_ll, supportbits=""):
     base = np.asarray(Matrix.get(template, rows=0), dtype=float)
     omitted = np.asarray(Matrix.get(omit, rows=0), dtype=bool)
     nlogits = (2**hazards - 1) if frailty == "joint" else hazards
-    support = np.asarray(Matrix.get(supportbits), dtype=int) if supportbits else None
+    support = (
+        np.asarray(Matrix.get(supportbits), dtype=int) if supportbits else None
+    )
     if support is not None:
         nlogits = len(support) - 1
     nstruct = len(base) - hazards - nlogits
     if omitted.size != nstruct or len(ll._equations(data)) != hazards:
-        raise ValueError("EM and the pooled Stata equations have different layouts.")
+        raise ValueError(
+            "EM and the pooled Stata equations have different layouts."
+        )
     active = np.flatnonzero(~omitted)
-    ends = np.cumsum([x.shape[1] for x in design[1:hazards+1]]) - 1
+    ends = np.cumsum([x.shape[1] for x in design[1 : hazards + 1]]) - 1
     intercepts = active[ends]
     base[nstruct:] = 0.0
     warm = np.r_[intercepts, np.arange(nstruct, base.size)]
@@ -84,23 +94,42 @@ def prepare(template, omit, cns, hazards, frailty, pooled_ll, supportbits=""):
     if cns:
         C = np.asarray(Matrix.get(cns), dtype=float)
         if C.shape[1] != len(base) + 1:
-            raise ValueError("Stata constraint matrix does not match the joint model.")
+            raise ValueError(
+                "Stata constraint matrix does not match the joint model."
+            )
         R, rhs = C[:, :-1], C[:, -1]
         conditional = rhs - np.einsum("ij,j->i", R, base)
         # Entirely structural restrictions were imposed in the pooled fit.
         moving = np.any(R[:, warm] != 0, axis=1)
         if not np.allclose(conditional[~moving], 0, rtol=0, atol=1e-8):
-            raise ValueError("Pooled estimates violate a structural constraint.")
+            raise ValueError(
+                "Pooled estimates violate a structural constraint."
+            )
         if moving.any():
             restrictions = R[moving][:, warm], conditional[moving]
 
     exposure, failures, event_sum = _summaries(data, design, base[active])
-    if not np.isclose(event_sum - exposure.sum(), pooled_ll, rtol=1e-10, atol=1e-8):
-        raise ValueError("EM cumulative hazards do not reproduce the pooled log likelihood.")
-    _prepared = (base, warm, exposure, failures, event_sum, frailty, restrictions, support)
+    if not np.isclose(
+        event_sum - exposure.sum(), pooled_ll, rtol=1e-10, atol=1e-8
+    ):
+        raise ValueError(
+            "EM cumulative hazards do not reproduce the pooled log likelihood."
+        )
+    _prepared = (
+        base,
+        warm,
+        exposure,
+        failures,
+        event_sum,
+        frailty,
+        restrictions,
+        support,
+    )
 
 
-def _initial_values(exposure, failures, frailty, constraints, trial, support=None):
+def _initial_values(
+    exposure, failures, frailty, constraints, trial, support=None
+):
     k = failures.shape[1]
     nlogits = 2**k - 1 if frailty == "joint" else k
     if support is not None:
@@ -119,45 +148,78 @@ def _initial_values(exposure, failures, frailty, constraints, trial, support=Non
             logits -= tilt * ref * (k - ref) / (k - 1)
 
     if constraints is None:
-        return em.centered_start(np.full(k, size if support is None else -size),
-                                 logits, frailty=frailty, support=support)
+        return em.centered_start(
+            np.full(k, size if support is None else -size),
+            logits,
+            frailty=frailty,
+            support=support,
+        )
 
     R, rhs = constraints
     # Center at the feasible mixing weights for pure logit restrictions.
-    pure = ~np.any(R[:, :2*k], axis=1)
+    pure = ~np.any(R[:, : 2 * k], axis=1)
     if pure.any():
-        A = R[pure, 2*k:]
+        A = R[pure, 2 * k :]
         logits += np.linalg.lstsq(A, rhs[pure] - A @ logits, rcond=None)[0]
 
     # Bound the cost of choosing labels in a 16- or 32-cell model. Each
-    # actual EM update and the fitted likelihood use the whole estimation sample.
+    # EM updates and the fitted likelihood use the full estimation sample.
     limit = min(len(exposure), max(2048, 131072 // (2**k)))
-    rows = np.linspace(0, len(exposure)-1, limit, dtype=int)
+    rows = np.linspace(0, len(exposure) - 1, limit, dtype=int)
     h, d = exposure[rows], failures[rows]
     best, best_ll = None, -np.inf
     # Swapping support labels also shifts the reference intercept.
     for sign in itertools.product((1, -1), repeat=k):
-        seed = em.centered_start(size * np.asarray(sign), logits, frailty=frailty, support=support)
+        seed = em.centered_start(
+            size * np.asarray(sign), logits, frailty=frailty, support=support
+        )
         try:
-            feasible, history = em.em_warmup(h, d, seed, frailty=frailty,
-                                             constraints=constraints, steps=0, support=support)
+            feasible, history = em.em_warmup(
+                h,
+                d,
+                seed,
+                frailty=frailty,
+                constraints=constraints,
+                steps=0,
+                support=support,
+            )
         except FloatingPointError:
             continue
         if best is None or history[0] > best_ll:
             best, best_ll = feasible, history[0]
     if best is None:
-        raise ValueError("No feasible sign combination has finite starting likelihood.")
+        raise ValueError(
+            "No feasible sign combination has finite starting likelihood."
+        )
     return best
 
 
 def candidate(destination, trial, steps):
-    """Write a full, striped starting vector and the observed likelihood at each end."""
+    """Write starting values with stripes and the two likelihood values."""
     from sfi import Macro, Matrix
 
-    base, warm, exposure, failures, event_sum, frailty, restrictions, support = _prepared
-    seed = _initial_values(exposure, failures, frailty, restrictions, trial, support)
-    theta, history = em.em_warmup(exposure, failures, seed, frailty=frailty,
-                                  constraints=restrictions, steps=steps, support=support)
+    (
+        base,
+        warm,
+        exposure,
+        failures,
+        event_sum,
+        frailty,
+        restrictions,
+        support,
+    ) = _prepared
+    seed = _initial_values(
+        exposure, failures, frailty, restrictions, trial, support
+    )
+    theta, history = em.em_warmup(
+        exposure,
+        failures,
+        seed,
+        frailty=frailty,
+        constraints=restrictions,
+        steps=steps,
+        support=support,
+    )
     result = base.copy()
     result[warm] += theta
     Matrix.store(destination, result[None, :].tolist())

@@ -1,7 +1,7 @@
-"""Check the interval builder against direct enumeration on synthetic accounts."""
+"""Check the interval builder by enumerating cuts on synthetic accounts."""
 
-from pathlib import Path
 import sys
+from pathlib import Path
 
 import numpy as np
 
@@ -24,7 +24,7 @@ def check_intervals():
 
     owners, left, width = _risk_intervals(followup, groups)
 
-    # Build the reference directly from every candidate boundary for each account.
+    # Enumerate all candidate boundaries for each account.
     expected_owner, expected_left, expected_width = [], [], []
     for i, stop in enumerate(followup):
         boundaries = {0, stop}
@@ -38,7 +38,10 @@ def check_intervals():
     np.testing.assert_array_equal(owners, expected_owner)
     np.testing.assert_array_equal(left, expected_left)
     np.testing.assert_array_equal(width, expected_width)
-    print(f"Verified {width.size:,} positive intervals across {n:,} synthetic accounts.")
+    print(
+        f"Verified {width.size:,} positive intervals across {n:,} "
+        "synthetic accounts."
+    )
 
 
 if __name__ == "__main__":

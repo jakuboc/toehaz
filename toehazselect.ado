@@ -248,9 +248,10 @@ end
 
 python:
 def _toehazselect_search():
-    from pathlib import Path
     import importlib
     import sys
+    from pathlib import Path
+
     from sfi import Macro
 
     sys.path.insert(0, str(Path(Macro.getLocal("modulepath")).parent))

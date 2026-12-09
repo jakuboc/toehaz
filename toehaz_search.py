@@ -1,4 +1,4 @@
-"""Profile likelihood on faces of a two-level-per-hazard frailty distribution."""
+"""Profile the likelihood over subsets of the frailty support."""
 
 from dataclasses import dataclass
 from itertools import combinations
@@ -17,10 +17,10 @@ def _two_weights(L, offset):
     first, second = L.T
     delta = first - second
     if not delta.any():
-        return offset.sum(), np.full(2, .5), np.full_like(L, .5)
+        return offset.sum(), np.full(2, 0.5), np.full_like(L, 0.5)
 
     def score(p, a, b, difference):
-        density = p*a + (1-p)*b
+        density = p * a + (1 - p) * b
         if np.any(density == 0):
             return np.inf if p == 0 else -np.inf
         with np.errstate(over="ignore"):
@@ -28,34 +28,45 @@ def _two_weights(L, offset):
 
     # Solve for the smaller share directly so a tiny tail probability is
     # representable even when its complement rounds to one.
-    reverse = score(.5, first, second, delta) > 0
+    reverse = score(0.5, first, second, delta) > 0
     if reverse:
         first, second, delta = second, first, -delta
-    if score(0., first, second, delta) <= 0:
-        p = 0.
+    if score(0.0, first, second, delta) <= 0:
+        p = 0.0
     else:
-        p = brentq(score, 0., .5, args=(first, second, delta),
-                   xtol=np.nextafter(0., 1.), rtol=1e-15, maxiter=1100)
+        p = brentq(
+            score,
+            0.0,
+            0.5,
+            args=(first, second, delta),
+            xtol=np.nextafter(0.0, 1.0),
+            rtol=1e-15,
+            maxiter=1100,
+        )
         if abs(score(p, first, second, delta)) > 2e-8:
             raise ArithmeticError("Two-cell mixing scores did not converge")
-    shares = np.array([p, 1-p])
+    shares = np.array([p, 1 - p])
     if reverse:
         shares = shares[::-1]
-    density = p*first + (1-p)*second
+    density = p * first + (1 - p) * second
     if not np.all(density > 0):
-        raise ArithmeticError("Zero fitted density in the two-cell probability solver")
-    posterior = (L*shares)/density[:, None]
+        raise ArithmeticError(
+            "Zero fitted density in the two-cell probability solver"
+        )
+    posterior = (L * shares) / density[:, None]
     return np.log(density).sum() + offset.sum(), shares, posterior
 
 
 def fit_weights(log_class, *, scalar=True, start=None):
-    """Simplex MLE. Check both the active scores and every admission direction."""
+    """Fit weights and check active scores and all admission directions."""
     n, m = log_class.shape
     if m == 1:
         return log_class.sum(), np.ones(1), np.ones((n, 1))
     offset = log_class.max(axis=1)
     if not np.all(np.isfinite(offset)):
-        raise FloatingPointError("A subject has no finite component likelihood")
+        raise FloatingPointError(
+            "A subject has no finite component likelihood"
+        )
     L = np.exp(log_class - offset[:, None])
 
     if m == 2 and scalar:
@@ -63,8 +74,11 @@ def fit_weights(log_class, *, scalar=True, start=None):
 
     if start is not None:
         start = np.asarray(start, dtype=float)
-        if (start.shape != (m,) or not np.all(start >= 0)
-                or abs(start.sum() - 1.) > 1e-12):
+        if (
+            start.shape != (m,)
+            or not np.all(start >= 0)
+            or abs(start.sum() - 1.0) > 1e-12
+        ):
             start = None
 
     if start is not None and np.all(L.dot(start) >= n * np.finfo(float).tiny):
@@ -77,7 +91,7 @@ def fit_weights(log_class, *, scalar=True, start=None):
             return _simplex_weights(L, offset, start)
         except (ArithmeticError, np.linalg.LinAlgError):
             pass
-    return _simplex_weights(L, offset, np.full(m, 1/m))
+    return _simplex_weights(L, offset, np.full(m, 1 / m))
 
 
 def _simplex_weights(L, offset, start):
@@ -87,18 +101,28 @@ def _simplex_weights(L, offset, start):
         density = L.dot(p)
         if np.any(density < n * np.finfo(float).tiny):
             return 1e100, np.zeros(m)
-        scores = L.T.dot(1/density) / n
+        scores = L.T.dot(1 / density) / n
         return -np.log(density).mean(), -scores
 
-    result = minimize(objective, start, jac=True, method="SLSQP",
-                      bounds=[(0, 1)] * m,
-                      constraints=[dict(type="eq", fun=lambda p: p.sum()-1,
-                                        jac=lambda p: np.ones(m))],
-                      options=dict(ftol=1e-14, maxiter=150))
+    result = minimize(
+        objective,
+        start,
+        jac=True,
+        method="SLSQP",
+        bounds=[(0, 1)] * m,
+        constraints=[
+            dict(
+                type="eq", fun=lambda p: p.sum() - 1, jac=lambda p: np.ones(m)
+            )
+        ],
+        options=dict(ftol=1e-14, maxiter=150),
+    )
     p = np.maximum(result.x, 0)
     p[p < 1e-13] = 0
     if not np.isfinite(p.sum()) or p.sum() == 0:
-        raise ArithmeticError("Invalid mixing shares from simplex optimization")
+        raise ArithmeticError(
+            "Invalid mixing shares from simplex optimization"
+        )
     p /= p.sum()
     return _polish_weights(L, offset, p, 50, 2e-8)
 
@@ -110,20 +134,23 @@ def _polish_weights(L, offset, p, maxiter, tol):
     for _ in range(maxiter):
         density = L.dot(p)
         if np.any(density < n * np.finfo(float).tiny):
-            raise ArithmeticError("Zero fitted density in the probability solver")
+            raise ArithmeticError(
+                "Zero fitted density in the probability solver"
+            )
         ratio = L / density[:, None]
         scores = ratio.mean(axis=0)
         active = np.flatnonzero(p)
-        if max(scores.max()-1, np.max(np.abs(scores[active]-1))) <= tol:
-            return np.log(density).sum() + offset.sum(), p, ratio*p
+        if max(scores.max() - 1, np.max(np.abs(scores[active] - 1))) <= tol:
+            return np.log(density).sum() + offset.sum(), p, ratio * p
         entering = np.argmax(scores)
         if p[entering] == 0:
             active = np.r_[active, entering]
         ref = active[np.argmax(p[active])]
         others = active[active != ref]
         tangent = ratio[:, others] - ratio[:, [ref]]
-        step = np.linalg.lstsq(tangent.T.dot(tangent) / n,
-                               tangent.mean(axis=0), rcond=1e-13)[0]
+        step = np.linalg.lstsq(
+            tangent.T.dot(tangent) / n, tangent.mean(axis=0), rcond=1e-13
+        )[0]
         delta = np.zeros(m)
         delta[others] = step
         delta[ref] = -step.sum()
@@ -133,20 +160,24 @@ def _polish_weights(L, offset, p, maxiter, tol):
         negative = delta < 0
         if not negative.any():
             break
-        alpha = min(1., np.min(-p[negative]/delta[negative]))
+        alpha = min(1.0, np.min(-p[negative] / delta[negative]))
         for _ in range(35):
-            q = np.maximum(p + alpha*delta, 0)
+            q = np.maximum(p + alpha * delta, 0)
             q[q < 1e-14] = 0
             q /= q.sum()
             q_density = L.dot(q)
-            if (np.all(q_density > 0) and
-                    (np.log(q_density)-np.log(density)).mean() >= -1e-15):
+            if (
+                np.all(q_density > 0)
+                and (np.log(q_density) - np.log(density)).mean() >= -1e-15
+            ):
                 p = q
                 break
-            alpha *= .5
+            alpha *= 0.5
         else:
             break
-    raise ArithmeticError("Mixing-weight optimality conditions did not converge")
+    raise ArithmeticError(
+        "Mixing-weight optimality conditions did not converge"
+    )
 
 
 @dataclass
@@ -164,8 +195,22 @@ class Fit:
 
 
 class Profile:
-    def __init__(self, base, covariance, restrictions, failures, intercepts,
-                 summary, gradient, *, floor, iterate, floortol, submodel=None, linearize=None):
+    def __init__(
+        self,
+        base,
+        covariance,
+        restrictions,
+        failures,
+        intercepts,
+        summary,
+        gradient,
+        *,
+        floor,
+        iterate,
+        floortol,
+        submodel=None,
+        linearize=None,
+    ):
         self.base, self.failures = base, failures
         self.n, self.k = failures.shape
         self.linearize = linearize
@@ -175,11 +220,16 @@ class Profile:
         self.intercepts = intercepts
         self.summary, self.gradient = summary, gradient
         self.floor, self.iterate, self.floortol = floor, iterate, floortol
-        basis = (null_space(restrictions) if restrictions.size else
-                 np.eye(len(base)))
+        basis = (
+            null_space(restrictions)
+            if restrictions.size
+            else np.eye(len(base))
+        )
         v = basis.T.dot(covariance).dot(basis) * self.n
-        values, vectors = np.linalg.eigh((v+v.T)/2)
-        self.transform = basis.dot(vectors * np.sqrt(np.clip(values, 1e-7, 1e8)))
+        values, vectors = np.linalg.eigh((v + v.T) / 2)
+        self.transform = basis.dot(
+            vectors * np.sqrt(np.clip(values, 1e-7, 1e8))
+        )
         self.nstruct = basis.shape[1]
 
     def _solve(self, cells, beta0, gaps0, fixed):
@@ -190,22 +240,31 @@ class Profile:
             # with constraints. Only the occupied grid label changes.
             ll, beta = self._pooled
             weights = np.zeros(len(self.bits))
-            weights[cells[0]] = 1.
-            return Fit(ll, beta.copy(), np.zeros(self.k), weights,
-                       np.zeros(self.k, bool), np.full((self.k, 2), np.nan))
+            weights[cells[0]] = 1.0
+            return Fit(
+                ll,
+                beta.copy(),
+                np.zeros(self.k),
+                weights,
+                np.zeros(self.k, bool),
+                np.full((self.k, 2), np.nan),
+            )
 
         subset = self.submodel is not None and 0 < varying.sum() < self.k
         try:
             if subset:
-                return self._solve_subset(cells, beta0, gaps0, fixed, bits, varying)
+                return self._solve_subset(
+                    cells, beta0, gaps0, fixed, bits, varying
+                )
             fit = self._optimize(cells, beta0, gaps0, fixed, bits, varying)
         except (ArithmeticError, np.linalg.LinAlgError):
             if not subset and len(cells) != 2:
                 raise
             # Retry a stalled fast path with the original joint optimization
             # and simplex solver, under the same convergence criteria.
-            fit = self._optimize(cells, beta0, gaps0, fixed, bits, varying,
-                                 scalar_weights=False)
+            fit = self._optimize(
+                cells, beta0, gaps0, fixed, bits, varying, scalar_weights=False
+            )
         if len(cells) == 1:
             self._pooled = fit.ll, fit.beta.copy()
         return fit
@@ -216,26 +275,40 @@ class Profile:
         which = tuple(np.flatnonzero(varying))
         model, columns, constant_ll = self.submodel(which)
         codes = bits[:, varying] @ (1 << np.arange(len(which)))
-        partial = model._optimize(codes, beta0[columns], gaps0[varying], fixed[varying],
-                                  bits[:, varying], np.ones(len(which), dtype=bool))
+        partial = model._optimize(
+            codes,
+            beta0[columns],
+            gaps0[varying],
+            fixed[varying],
+            bits[:, varying],
+            np.ones(len(which), dtype=bool),
+        )
         beta = self.base.copy()
         beta[columns] = partial.beta
         gaps = np.zeros(self.k)
         gaps[varying] = partial.gaps
         weights = np.zeros(len(self.bits))
         weights[list(cells)] = partial.weights[codes]
-        return Fit(constant_ll + partial.ll, beta, gaps, weights,
-                   fixed.copy(), np.full((self.k, 2), np.nan))
+        return Fit(
+            constant_ll + partial.ll,
+            beta,
+            gaps,
+            weights,
+            fixed.copy(),
+            np.full((self.k, 2), np.nan),
+        )
 
-    def _optimize(self, cells, beta0, gaps0, fixed, bits, varying, *, scalar_weights=True):
+    def _optimize(
+        self, cells, beta0, gaps0, fixed, bits, varying, *, scalar_weights=True
+    ):
         low_bits = (1 - bits).astype(float)
         high_bits = bits.astype(float)
         free = np.flatnonzero(varying & ~fixed)
-        gaps = np.where(fixed, self.floor, 0.)
+        gaps = np.where(fixed, self.floor, 0.0)
         transform = self.transform
         z = np.zeros(transform.shape[1])
         x = np.r_[z, np.clip(gaps0[free], self.floor, 0)]
-        bounds = [(None, None)]*len(z) + [(self.floor, 0)]*len(free)
+        bounds = [(None, None)] * len(z) + [(self.floor, 0)] * len(free)
 
         # Neighboring optimizer evaluations typically have similar optimal
         # probabilities. Each new face and independent restart starts fresh.
@@ -243,8 +316,8 @@ class Profile:
 
         def evaluate(x, report=False):
             nonlocal last_shares
-            beta = beta0 + transform.dot(x[:len(z)])
-            gaps[free] = x[len(z):]
+            beta = beta0 + transform.dot(x[: len(z)])
+            gaps[free] = x[len(z) :]
             transpose = None
             if self.linearize is None or report:
                 event, H = self.summary(beta)
@@ -255,42 +328,73 @@ class Profile:
                 raise FloatingPointError("Nonfinite integrated hazard")
             # Sum the low and high contributions separately to retain precision
             # when H is large and the high-bit hazard is close to zero.
-            high = self.failures*gaps - H*rate
+            high = self.failures * gaps - H * rate
             # One contiguous column per type speeds reductions over subjects.
             log_class = (high_bits.dot(high.T) - low_bits.dot(H.T)).T
-            ll, p, posterior = fit_weights(log_class, scalar=scalar_weights, start=last_shares)
+            ll, p, posterior = fit_weights(
+                log_class, scalar=scalar_weights, start=last_shares
+            )
             if len(cells) > 2 and scalar_weights:
                 last_shares = p
             ll += event
             if report:
                 weights = np.zeros(len(self.bits))
                 weights[list(cells)] = p
-                return Fit(ll, beta, gaps.copy(), weights, fixed.copy(),
-                           np.full((self.k, 2), np.nan))
+                return Fit(
+                    ll,
+                    beta,
+                    gaps.copy(),
+                    weights,
+                    fixed.copy(),
+                    np.full((self.k, 2), np.nan),
+                )
             q1 = posterior.dot(high_bits)
             q0 = posterior.dot(low_bits)
-            weights = q0 + q1*rate
-            structural = self.gradient(beta, weights) if transpose is None else transpose(weights)
-            gap_score = (q1*(self.failures - H*rate)).sum(axis=0)
-            return -ll/self.n, -np.r_[structural.dot(transform), gap_score[free]]/self.n
+            weights = q0 + q1 * rate
+            structural = (
+                self.gradient(beta, weights)
+                if transpose is None
+                else transpose(weights)
+            )
+            gap_score = (q1 * (self.failures - H * rate)).sum(axis=0)
+            return -ll / self.n, -np.r_[
+                structural.dot(transform), gap_score[free]
+            ] / self.n
 
         if not len(x):
             return evaluate(x, True)
+
         # A longer curvature history can cut expensive evaluations on larger
         # designs. Give a stalled fit another try with the original history.
         def optimize(history):
-            result = minimize(evaluate, x, method="L-BFGS-B", jac=True, bounds=bounds,
-                              options=dict(maxiter=self.iterate, maxcor=history,
-                                           ftol=2e-15, gtol=1e-9, maxls=40))
+            result = minimize(
+                evaluate,
+                x,
+                method="L-BFGS-B",
+                jac=True,
+                bounds=bounds,
+                options=dict(
+                    maxiter=self.iterate,
+                    maxcor=history,
+                    ftol=2e-15,
+                    gtol=1e-9,
+                    maxls=40,
+                ),
+            )
             projected = result.jac.copy()
             for i in range(len(z), len(x)):
-                if result.x[i] <= self.floor+1e-9:
+                if result.x[i] <= self.floor + 1e-9:
                     projected[i] = min(projected[i], 0)
                 if result.x[i] >= -1e-9:
                     projected[i] = max(projected[i], 0)
-            if (not result.success or not np.all(np.isfinite(projected)) or
-                    np.max(np.abs(projected)) > 2e-5):
-                raise ArithmeticError(f"Structural optimization: {result.message}")
+            if (
+                not result.success
+                or not np.all(np.isfinite(projected))
+                or np.max(np.abs(projected)) > 2e-5
+            ):
+                raise ArithmeticError(
+                    f"Structural optimization: {result.message}"
+                )
             return evaluate(result.x, True)
 
         history = max(10, min(30, len(x)))
@@ -305,25 +409,28 @@ class Profile:
     def fit(self, cells, parent, scale, embedded=False):
         bits = self.bits[list(cells)]
         varying = np.ptp(bits, axis=0).astype(bool)
-        gaps = np.where(varying, -scale, 0.)
+        gaps = np.where(varying, -scale, 0.0)
         beta = self.base.copy()
-        p0 = np.full(len(cells), 1/len(cells))
+        p0 = np.full(len(cells), 1 / len(cells))
         old_mean = np.ones(self.k)
         if parent is not None:
             beta = parent.beta.copy()
             old = np.ptp(self.bits[list(parent.support)], axis=0).astype(bool)
-            gaps[old & varying] = np.clip(parent.gaps[old & varying], -8, -.2)
-            old_mean = parent.weights.dot(np.exp(self.bits*parent.gaps))
+            gaps[old & varying] = np.clip(parent.gaps[old & varying], -8, -0.2)
+            old_mean = parent.weights.dot(np.exp(self.bits * parent.gaps))
             shared = parent.weights[list(cells)]
             if shared.sum():
-                p0 = .5*p0 + .5*shared/shared.sum()
+                p0 = 0.5 * p0 + 0.5 * shared / shared.sum()
         # A seed with pooled intercepts and only downward rate shifts can
         # put all weight on the pooled type before the gaps have moved.
         adjustment = np.zeros_like(beta)
-        adjustment[self.intercepts] = np.log(old_mean/p0.dot(np.exp(bits*gaps)))
+        adjustment[self.intercepts] = np.log(
+            old_mean / p0.dot(np.exp(bits * gaps))
+        )
         if np.any(adjustment):
-            beta += self.transform.dot(np.linalg.lstsq(
-                self.transform, adjustment, rcond=None)[0])
+            beta += self.transform.dot(
+                np.linalg.lstsq(self.transform, adjustment, rcond=None)[0]
+            )
         if embedded:
             # At the parent's locations the full simplex contains its weights.
             # Other starts can move away from stationary singleton margins.
@@ -348,7 +455,9 @@ class Profile:
             # Preserve feasibility of structural restrictions when changing
             # the reference intercept for a now-singleton marginal.
             basis = self.transform
-            beta += basis.dot(np.linalg.lstsq(basis, adjustment, rcond=None)[0])
+            beta += basis.dot(
+                np.linalg.lstsq(basis, adjustment, rcond=None)[0]
+            )
         fit = self._solve(fit.support, beta, gaps, fit.fixed & varying)
         fit.floor_checks[fit.fixed] = previous.floor_checks[fit.fixed]
         if len(fit.support) < len(previous.support):
@@ -357,9 +466,11 @@ class Profile:
 
     def check_floor(self, fit):
         # A numerical stop on a nearly flat tail often precedes the floor.
-        # Compare actual observed log likelihood after refitting all free terms.
+        # Compare observed log likelihood after refitting free terms.
         varying = np.ptp(self.bits[list(fit.support)], axis=0).astype(bool)
-        candidate = varying & (fit.gaps <= max(self.floor + 1e-7, -10.)) & ~fit.fixed
+        candidate = (
+            varying & (fit.gaps <= max(self.floor + 1e-7, -10.0)) & ~fit.fixed
+        )
         original_ll = fit.ll
         for j in np.flatnonzero(candidate):
             fixed = fit.fixed.copy()
@@ -368,14 +479,16 @@ class Profile:
             try:
                 bounded = self._solve(fit.support, fit.beta, fit.gaps, fixed)
             except (ArithmeticError, np.linalg.LinAlgError):
-                if fit.gaps[j] <= self.floor+1e-7:
+                if fit.gaps[j] <= self.floor + 1e-7:
                     raise
                 continue
-            fit.floor_checks[j, 1] = bounded.ll-fit.ll
-            if bounded.ll >= original_ll-self.floortol:
+            fit.floor_checks[j, 1] = bounded.ll - fit.ll
+            if bounded.ll >= original_ll - self.floortol:
                 bounded.floor_checks = fit.floor_checks.copy()
                 fit = bounded
-                remaining = np.ptp(self.bits[list(fit.support)], axis=0).astype(bool)
+                remaining = np.ptp(
+                    self.bits[list(fit.support)], axis=0
+                ).astype(bool)
                 if not np.array_equal(varying, remaining):
                     return self.fit_reduced(fit)
         return fit
@@ -392,9 +505,19 @@ def _forward_pairs(allowed):
             yield a, b
 
 
-def search(model, allowed, starts, maxpoints, criterion, lltol, log=None,
-           warm=None, *, progress=None):
-    """Grow a face even across a plateau, then challenge it from the full grid."""
+def search(
+    model,
+    allowed,
+    starts,
+    maxpoints,
+    criterion,
+    lltol,
+    log=None,
+    warm=None,
+    *,
+    progress=None,
+):
+    """Grow the support across plateaus and compare with the full grid."""
     allowed = tuple(sorted(allowed))
     m = len(allowed)
     by_size = {}
@@ -402,10 +525,10 @@ def search(model, allowed, starts, maxpoints, criterion, lltol, log=None,
 
     def degrees(fit):
         margins = np.ptp(model.bits[list(fit.support)], axis=0).sum()
-        return model.nstruct + margins + len(fit.support)-1
+        return model.nstruct + margins + len(fit.support) - 1
 
     def bic(fit):
-        return -2*fit.ll + np.log(model.n)*degrees(fit)
+        return -2 * fit.ll + np.log(model.n) * degrees(fit)
 
     def track(items, stage, total):
         if progress is None:
@@ -418,14 +541,14 @@ def search(model, allowed, starts, maxpoints, criterion, lltol, log=None,
 
     # Attempts, converged fits, and converged starts spanning the candidate.
     counts = np.zeros((maxpoints, 3), dtype=int)
-    pooled = model.fit((allowed[0],), None, 1.)
+    pooled = model.fit((allowed[0],), None, 1.0)
     by_size[1] = bic_fits[1] = pooled
     counts[0] = 1, 1, 1
     best_parent = pooled
     grown = (allowed[0],)
 
     def attempt(face, parent, scale, embedded=False):
-        counts[len(face)-1, 0] += 1
+        counts[len(face) - 1, 0] += 1
         try:
             fit = model.fit(face, parent, scale, embedded=embedded)
             # Distinct cells coincide if a free gap is estimated exactly zero.
@@ -438,13 +561,13 @@ def search(model, allowed, starts, maxpoints, criterion, lltol, log=None,
                 fit = model.fit(reduced, fit, scale)
         except (ArithmeticError, np.linalg.LinAlgError):
             return None
-        counts[len(face)-1, 1] += 1
+        counts[len(face) - 1, 1] += 1
         # A smaller embedded solution can be stationary when its added
         # types coincide. Fresh starts separate every varying margin. A
         # stored or embedded fit also qualifies if it already spans this
         # whole face. The fitted shares may legitimately collapse to one.
         if not embedded or parent.support == tuple(face):
-            counts[len(face)-1, 2] += 1
+            counts[len(face) - 1, 2] += 1
         k = len(fit.support)
         if k not in by_size or fit.ll > by_size[k].ll:
             by_size[k] = fit
@@ -453,29 +576,46 @@ def search(model, allowed, starts, maxpoints, criterion, lltol, log=None,
         return fit
 
     if warm is not None:
-        if len(warm.support) > maxpoints or not set(warm.support).issubset(allowed):
-            raise ValueError("Warm support conflicts with maxpoints() or exclude().")
+        if len(warm.support) > maxpoints or not set(warm.support).issubset(
+            allowed
+        ):
+            raise ValueError(
+                "Warm support conflicts with maxpoints() or exclude()."
+            )
         if progress:
             progress("Stored starting fit", 0, 1)
         initial = attempt(warm.support, warm, 1.6, embedded=True)
         if progress:
             progress("Stored starting fit", 1, 1)
         if initial is None:
-            raise ValueError("The supplied starting support could not be refitted.")
-    for size in range(2, maxpoints+1):
-        faces = (list(_forward_pairs(allowed)) if size == 2 else
-                 (tuple(sorted((*grown, c))) for c in allowed if c not in grown))
+            raise ValueError(
+                "The supplied starting support could not be refitted."
+            )
+    for size in range(2, maxpoints + 1):
+        faces = (
+            list(_forward_pairs(allowed))
+            if size == 2
+            else (
+                tuple(sorted((*grown, c))) for c in allowed if c not in grown
+            )
+        )
         winner, best_face = None, None
-        total = len(faces) if size == 2 else m-len(grown)
-        before = counts[size-1].copy()
+        total = len(faces) if size == 2 else m - len(grown)
+        before = counts[size - 1].copy()
         for face in track(faces, f"Forward search ({size} cells)", total):
             candidate = attempt(face, best_parent, 1.6)
-            if candidate is not None and (winner is None or candidate.ll > winner.ll):
+            if candidate is not None and (
+                winner is None or candidate.ll > winner.ll
+            ):
                 winner, best_face = candidate, face
         if log:
-            log(size, max(f.ll for f in by_size.values()), counts[size-1] - before)
+            log(
+                size,
+                max(f.ll for f in by_size.values()),
+                counts[size - 1] - before,
+            )
         if winner is None:
-            # Try the largest allowed model independently even if a stage failed.
+            # Try the largest model even if an earlier stage failed.
             break
         if size in by_size and by_size[size].ll > winner.ll:
             winner = by_size[size]
@@ -487,17 +627,26 @@ def search(model, allowed, starts, maxpoints, criterion, lltol, log=None,
         faces = allowed if maxpoints == m else tuple(sorted(grown))
         if len(faces) < maxpoints:
             faces = allowed[:maxpoints]
-        eligible = [fit for fit in by_size.values()
-                    if set(fit.support).issubset(faces)]
+        eligible = [
+            fit for fit in by_size.values() if set(fit.support).issubset(faces)
+        ]
+
         # Include the embedded start in the count when it is available.
         def restarts():
             if eligible:
                 yield max(eligible, key=lambda fit: fit.ll), 1.6, True
             for trial in range(starts):
-                yield None, (1., 3., 5.)[trial % 3]*(1+.15*(trial//3)), False
+                yield (
+                    None,
+                    (1.0, 3.0, 5.0)[trial % 3] * (1 + 0.15 * (trial // 3)),
+                    False,
+                )
 
-        for parent, scale, embedded in track(restarts(), f"Restarts ({len(faces)} cells)",
-                                             starts + bool(eligible)):
+        for parent, scale, embedded in track(
+            restarts(),
+            f"Restarts ({len(faces)} cells)",
+            starts + bool(eligible),
+        ):
             attempt(faces, parent, scale, embedded=embedded)
 
     # Refit every one-cell deletion from the best large-support solutions.
@@ -506,13 +655,19 @@ def search(model, allowed, starts, maxpoints, criterion, lltol, log=None,
         if k in by_size:
             parent = by_size[k]
             if k > 2:
-                for c in track(parent.support, f"Deletion checks ({k} to {k-1} cells)", k):
-                    attempt(tuple(i for i in parent.support if i != c), parent, 1.6)
+                for c in track(
+                    parent.support,
+                    f"Deletion checks ({k} to {k - 1} cells)",
+                    k,
+                ):
+                    attempt(
+                        tuple(i for i in parent.support if i != c), parent, 1.6
+                    )
 
     best_ll = max(f.ll for f in by_size.values())
     path = np.full((maxpoints, 8), np.nan)
     path[:, 5:] = counts
-    for limit in range(1, maxpoints+1):
+    for limit in range(1, maxpoints + 1):
         feasible = [k for k in by_size if k <= limit]
         if criterion == "ll":
             k = max(feasible, key=lambda k: (by_size[k].ll, -k))
@@ -520,11 +675,19 @@ def search(model, allowed, starts, maxpoints, criterion, lltol, log=None,
         else:
             k = min(feasible, key=lambda k: (bic(bic_fits[k]), k))
             fit = bic_fits[k]
-        path[limit-1, :5] = fit.ll, best_ll-fit.ll, k, degrees(fit), bic(fit)
+        path[limit - 1, :5] = (
+            fit.ll,
+            best_ll - fit.ll,
+            k,
+            degrees(fit),
+            bic(fit),
+        )
     if criterion == "ll":
-        chosen = min(k for k, f in by_size.items() if best_ll-f.ll <= lltol)
+        chosen = min(k for k, f in by_size.items() if best_ll - f.ll <= lltol)
         selected = by_size[chosen]
     else:
-        selected = min(bic_fits.values(), key=lambda f: (bic(f), len(f.support)))
+        selected = min(
+            bic_fits.values(), key=lambda f: (bic(f), len(f.support))
+        )
     full_checked = maxpoints == m and counts[-1, 2] > 0
     return selected, path, full_checked

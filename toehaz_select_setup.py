@@ -4,16 +4,16 @@ import importlib
 from functools import lru_cache
 from time import monotonic
 
-import numpy as np
 import jax
 import jax.numpy as jnp
-import toehaz_sparse
+import numpy as np
 
 import toehaz_em_setup as setup
 import toehaz_ll as ll
 import toehaz_search
+import toehaz_sparse
 
-# mlad reloads this setup when switching ado paths; refresh its search code too.
+# Refresh the search module when mlad reloads this setup.
 search_engine = importlib.reload(toehaz_search)
 
 
@@ -25,7 +25,7 @@ def _show(message):
 
 
 def _progress_bar(write):
-    last_update = 0.
+    last_update = 0.0
 
     def report(stage, done, total):
         nonlocal last_update
@@ -42,11 +42,15 @@ def _progress_bar(write):
 
 
 def mlad_setup(data):
-    """Setup hook used only when the selector requests visible pooled progress."""
+    """Set up the selector's pooled fit with progress output."""
     setup.clear()
     report = _progress_bar(_show)
-    ll.mlad_setup(data, lambda done, total: report("Pooled risk intervals (hazards)",
-                                                   done, total))
+    ll.mlad_setup(
+        data,
+        lambda done, total: report(
+            "Pooled risk intervals (hazards)", done, total
+        ),
+    )
 
 
 def mlad_setup_design(data, design):
@@ -61,8 +65,10 @@ def _sparse_operator(matrix):
 
     def matvec(a, x):
         out = jax.ShapeDtypeStruct((a.shape[0],), x.dtype)
+
         def multiply(v):
             return a.dot(np.asarray(v)).astype(v.dtype, copy=False)
+
         return jax.pure_callback(multiply, out, x)
 
     @jax.custom_vjp
@@ -82,13 +88,15 @@ def _sparse_operator(matrix):
 def _search_operators(data, design):
     equations = ll._equations(data)
     if jax.default_backend() != "cpu" or not hasattr(jax, "pure_callback"):
-        return [(None, None)]*len(equations)
+        return [(None, None)] * len(equations)
     if toehaz_sparse.FULL_AD:
         # The matrices are already part of M, passed to JIT as sample data.
         return None
     # Older JAX releases can still use reverse-only products during the search.
-    return [toehaz_sparse.operators(eq, X, _sparse_operator)
-            for eq, X in zip(equations, design[1:])]
+    return [
+        toehaz_sparse.operators(eq, X, _sparse_operator)
+        for eq, X in zip(equations, design[1:])
+    ]
 
 
 def _structural_functions(data, design, operators=None):
@@ -103,11 +111,12 @@ def _structural_functions(data, design, operators=None):
 
     def weighted(b, w, X, M):
         event, H = components(b, X, M)
-        return event - (w*H).sum()
+        return event - (w * H).sum()
 
     score = jax.jit(jax.grad(weighted))
+
     # Pass sample arrays as run-time arguments to JIT on production-sized data.
-    # The likelihood uses the exact time, calendar and trigger design from mlad.
+    # Use the exact time, calendar and trigger design from mlad.
     def summary(b):
         event, H = values(b, design, data)
         return float(event), np.asarray(H)
@@ -136,7 +145,9 @@ def _structural_functions(data, design, operators=None):
     return summary, gradient, linearize
 
 
-def _independent_hazards(data, design, base, covariance, pooled_ll, options, operators=None):
+def _independent_hazards(
+    data, design, base, covariance, pooled_ll, options, operators=None
+):
     """Build and compile each required subset once during this search."""
     equations = ll._equations(data)
     k = len(equations)
@@ -148,9 +159,9 @@ def _independent_hazards(data, design, base, covariance, pooled_ll, options, ope
     def submodel(which):
         blocks = list(which)
         for j in which:
-            blocks.extend(range(first[j], first[j+1]))
+            blocks.extend(range(first[j], first[j + 1]))
         indices = np.concatenate([columns[b] for b in blocks])
-        X = [design[0], *[design[b+1] for b in blocks]]
+        X = [design[0], *[design[b + 1] for b in blocks]]
         M = {ll._EQUATIONS[j]: equations[j] for j in which}
         subset = None if operators is None else [operators[j] for j in which]
         summary, gradient, linearize = _structural_functions(M, X, subset)
@@ -159,9 +170,16 @@ def _independent_hazards(data, design, base, covariance, pooled_ll, options, ope
         constant_ll = pooled_ll - (event - exposure.sum())
         failures = np.column_stack([equations[j]["fail"] for j in which])
         model = search_engine.Profile(
-            start, covariance[np.ix_(indices, indices)], np.empty((0, len(start))),
-            failures, np.cumsum([widths[j] for j in which])-1, summary, gradient,
-            linearize=linearize, **options)
+            start,
+            covariance[np.ix_(indices, indices)],
+            np.empty((0, len(start))),
+            failures,
+            np.cumsum([widths[j] for j in which]) - 1,
+            summary,
+            gradient,
+            linearize=linearize,
+            **options,
+        )
         return model, indices, constant_ll
 
     return submodel
@@ -184,23 +202,35 @@ def run():
     base = matrix("pooled")[0]
     active = ~matrix("omit")[0].astype(bool)
     V = matrix("cov")[np.ix_(active, active)]
-    R = (matrix("cns")[:, :-1][:, active] if local("cns") else
-         np.empty((0, active.sum())))
+    R = (
+        matrix("cns")[:, :-1][:, active]
+        if local("cns")
+        else np.empty((0, active.sum()))
+    )
     widths = [v.shape[1] for v in design[1:]]
     k = int(local("hazards"))
     if sum(widths) != active.sum():
-        raise ValueError("Pooled coefficients do not match the estimation sample.")
+        raise ValueError(
+            "Pooled coefficients do not match the estimation sample."
+        )
 
     operators = _search_operators(data, design)
-    summary, gradient, linearize = _structural_functions(data, design, operators)
+    summary, gradient, linearize = _structural_functions(
+        data, design, operators
+    )
 
-    failures = np.column_stack([np.asarray(e["fail"]) for e in ll._equations(data)])
+    failures = np.column_stack(
+        [np.asarray(e["fail"]) for e in ll._equations(data)]
+    )
     beta = base[active]
     event, H = summary(beta)
-    if abs(event - H.sum() - float(local("poolll"))) > 1e-6 + 1e-11*abs(event):
+    if abs(event - H.sum() - float(local("poolll"))) > 1e-6 + 1e-11 * abs(
+        event
+    ):
         raise ValueError("Search and pooled likelihood do not agree.")
-    labels = ["p" + "".join(str((c >> j) & 1) for j in range(k))
-              for c in range(2**k)]
+    labels = [
+        "p" + "".join(str((c >> j) & 1) for j in range(k)) for c in range(2**k)
+    ]
     exclude = local("exclude").split()
     if not set(exclude).issubset(labels):
         raise ValueError("Unknown joint cell in exclude().")
@@ -208,47 +238,87 @@ def run():
     cap = min(len(allowed), int(local("cap")))
     if not cap:
         raise ValueError("At least one joint cell must remain.")
-    options = dict(floor=float(local("floor")), iterate=int(local("iterate")),
-                   floortol=float(local("floortol")))
+    options = dict(
+        floor=float(local("floor")),
+        iterate=int(local("iterate")),
+        floortol=float(local("floortol")),
+    )
     # A structural constraint may link different hazards. Keep the full
     # constrained optimization whenever the caller supplied restrictions.
-    submodel = None if R.size else _independent_hazards(
-        data, design, beta, V, event - H.sum(), options, operators)
-    model = search_engine.Profile(beta, V, R, failures, np.cumsum(widths[:k])-1,
-                                  summary, gradient, submodel=submodel, linearize=linearize, **options)
+    submodel = (
+        None
+        if R.size
+        else _independent_hazards(
+            data, design, beta, V, event - H.sum(), options, operators
+        )
+    )
+    model = search_engine.Profile(
+        beta,
+        V,
+        R,
+        failures,
+        np.cumsum(widths[:k]) - 1,
+        summary,
+        gradient,
+        submodel=submodel,
+        linearize=linearize,
+        **options,
+    )
 
     def report(size, ll_value, counts):
-        _show(f"{size:2} cells allowed   log likelihood "
-              f"{ll_value:15.6f}    {counts[1]}/{counts[0]} converged")
+        _show(
+            f"{size:2} cells allowed   log likelihood "
+            f"{ll_value:15.6f}    {counts[1]}/{counts[0]} converged"
+        )
 
     warm = None
     if local("seedb"):
-        seed = matrix("seedb")[0, :len(base)][active]
+        seed = matrix("seedb")[0, : len(base)][active]
         step = model.transform
-        seed = beta + step.dot(np.linalg.lstsq(step, seed-beta, rcond=None)[0])
-        warm = search_engine.Fit(np.nan, seed, np.clip(matrix("seedg")[0], model.floor, 0),
-                                 matrix("seedp")[0], np.zeros(k, bool), np.full((k, 2), np.nan))
+        seed = beta + step.dot(
+            np.linalg.lstsq(step, seed - beta, rcond=None)[0]
+        )
+        warm = search_engine.Fit(
+            np.nan,
+            seed,
+            np.clip(matrix("seedg")[0], model.floor, 0),
+            matrix("seedp")[0],
+            np.zeros(k, bool),
+            np.full((k, 2), np.nan),
+        )
     visible = local("progress") == "1"
     fit, path, verified = search_engine.search(
-        model, allowed, int(local("multistarts")), cap, local("criterion"),
-        float(local("lltol")), report if visible else None, warm,
-        progress=_progress_bar(_show) if visible else None)
+        model,
+        allowed,
+        int(local("multistarts")),
+        cap,
+        local("criterion"),
+        float(local("lltol")),
+        report if visible else None,
+        warm,
+        progress=_progress_bar(_show) if visible else None,
+    )
     Matrix.store(local("path"), path.tolist())
     cells = list(fit.support)
     bits = model.bits[cells]
     varying = np.ptp(bits, axis=0).astype(bool)
     fixed = fit.fixed & varying
     Matrix.store(local("atfloor"), [fixed.astype(int).tolist()])
-    checks = np.where(np.isnan(fit.floor_checks), Missing.getValue(), fit.floor_checks)
+    checks = np.where(
+        np.isnan(fit.floor_checks), Missing.getValue(), fit.floor_checks
+    )
     Matrix.store(local("floorchecks"), checks.tolist())
     put("cells", " ".join(labels[i] for i in cells))
     put("selectedll", repr(float(fit.ll)))
     put("fullchecked", int(verified))
     put("searchconverged", int(np.all(path[:, 7] > 0)))
     put("ntried", int(path[:, 5].sum()))
-    put("nfailed", int((path[:, 5]-path[:, 6]).sum()))
+    put("nfailed", int((path[:, 5] - path[:, 6]).sum()))
     base[active] = fit.beta
     w = fit.weights[cells]
-    initial = (np.r_[base, fit.gaps, np.log(w[:-1]) - np.log(w[-1])]
-               if len(cells) > 1 else base)
+    initial = (
+        np.r_[base, fit.gaps, np.log(w[:-1]) - np.log(w[-1])]
+        if len(cells) > 1
+        else base
+    )
     Matrix.store(local("initial"), [initial.tolist()])

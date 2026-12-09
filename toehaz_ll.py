@@ -1,7 +1,7 @@
 """Piecewise-exponential first-event likelihood for Stata's toehaz and mlad."""
 
-import numpy as np
 import jax.numpy as jnp
+import numpy as np
 from jax import default_backend, hessian, lax
 from jax.flatten_util import ravel_pytree
 from jax.nn import log_softmax
@@ -24,13 +24,16 @@ def _rank(grid, offset, at, side):
     # Compare on the follow-up clock too. Adding and then subtracting a
     # fractional trigger can round to opposite sides of its lag cutpoint.
     while True:
-        below = (idx > 0) & ~includes(grid[np.maximum(idx - 1, 0)] + offset, at)
+        below = (idx > 0) & ~includes(
+            grid[np.maximum(idx - 1, 0)] + offset, at
+        )
         if not below.any():
             break
         idx[below] -= 1
     while True:
         above = (idx < grid.size) & includes(
-            grid[np.minimum(idx, grid.size - 1)] + offset, at)
+            grid[np.minimum(idx, grid.size - 1)] + offset, at
+        )
         if not above.any():
             break
         idx[above] += 1
@@ -48,7 +51,9 @@ def _risk_intervals(end, groups, stops=None):
         limit = None if stops is None else stops[g]
         horizon = end if limit is None else np.minimum(end, limit)
         if limit is not None:
-            inside = np.flatnonzero((offset < limit) & (limit > 0) & (limit < end))
+            inside = np.flatnonzero(
+                (offset < limit) & (limit > 0) & (limit < end)
+            )
             owners.append(inside)
             starts.append(limit[inside])
         first = _rank(grid, offset, np.zeros_like(end), "right")
@@ -77,7 +82,7 @@ def _risk_intervals(end, groups, stops=None):
 
 
 def _prepare_equation(data, j):
-    """Prepare a ragged list of contributing intervals and one endpoint per row."""
+    """Prepare contributing intervals and one endpoint per row."""
     times = _vector(data, f"stop{j}")
     failure = _vector(data, f"fail{j}")
     zeros = np.zeros_like(times)
@@ -85,7 +90,9 @@ def _prepare_equation(data, j):
     if f"dur{j}" in data:
         groups.append(("duration", _vector(data, f"dur{j}"), zeros))
     if f"cal{j}" in data:
-        groups.append(("calendar", _vector(data, f"cal{j}"), -_vector(data, "origin")))
+        groups.append(
+            ("calendar", _vector(data, f"cal{j}"), -_vector(data, "origin"))
+        )
 
     lag = _vector(data, f"lag{j}") if f"lag{j}" in data else np.empty(0)
     post = np.r_[0.0, lag]
@@ -106,7 +113,9 @@ def _prepare_equation(data, j):
         if f"until{j}_{k}" in data:
             until = _vector(data, f"until{j}_{k}")
             if np.any((trigger < np.inf) & (until < trigger)):
-                raise ValueError(f"Hazard {j}, {label} stops before it starts.")
+                raise ValueError(
+                    f"Hazard {j}, {label} stops before it starts."
+                )
             limits[label] = np.where(np.isnan(until), np.inf, until)
         k += 1
 
@@ -116,8 +125,10 @@ def _prepare_equation(data, j):
         batch = slice(start, start + 8192)
         end = times[batch]
         grids = [(grid, offset[batch]) for _, grid, offset in groups]
-        stops = [limits[label][batch] if label in limits else None
-                 for label, _, _ in groups]
+        stops = [
+            limits[label][batch] if label in limits else None
+            for label, _, _ in groups
+        ]
         owner, left, width = _risk_intervals(end, grids, stops)
         # At a handoff, the arriving trigger takes the endpoint. Respect
         # the caller's order when the arriving trigger is the other event.
@@ -159,13 +170,19 @@ def _prepare_equation(data, j):
     if not int(data.get("evaluate", 0)):
         base = 0
         for g, (label, grid, _) in enumerate(groups):
-            exposure = np.bincount(index[:, g], weights=width, minlength=nterms + 1)
-            failures = np.bincount(endpoint[:, g], weights=failure, minlength=nterms + 1)
+            exposure = np.bincount(
+                index[:, g], weights=width, minlength=nterms + 1
+            )
+            failures = np.bincount(
+                endpoint[:, g], weights=failure, minlength=nterms + 1
+            )
             for band in range(grid.size + 1):
                 k = base + band if band else 0
                 if exposure[k] == 0 or failures[k] == 0:
-                    raise ValueError(f"Hazard {j}, {label} band {band} has "
-                                     "no failures or no exposure; combine bands.")
+                    raise ValueError(
+                        f"Hazard {j}, {label} band {band} has "
+                        "no failures or no exposure; combine bands."
+                    )
             base += grid.size
 
     return {
@@ -176,8 +193,9 @@ def _prepare_equation(data, j):
         "fail": jnp.asarray(failure),
         # Only the shape is used during JIT tracing.
         "terms": jnp.empty(nterms),
-        "duration_terms": jnp.empty(_vector(data, f"dur{j}").size
-                                    if f"dur{j}" in data else 0),
+        "duration_terms": jnp.empty(
+            _vector(data, f"dur{j}").size if f"dur{j}" in data else 0
+        ),
     }
 
 
@@ -186,9 +204,10 @@ _EQUATIONS = ("first", "second", "third", "fourth", "fifth")
 
 
 def mlad_setup(data, progress=None):
-    """Build the interval lists before tracing the likelihood and derivatives."""
-    hazards = [(j, name) for j, name in enumerate(_EQUATIONS, 1)
-               if f"stop{j}" in data]
+    """Build intervals before tracing the likelihood and derivatives."""
+    hazards = [
+        (j, name) for j, name in enumerate(_EQUATIONS, 1) if f"stop{j}" in data
+    ]
     equations = {}
     if progress:
         progress(0, len(hazards))
@@ -225,8 +244,9 @@ def _cache_cells(eq, design):
     endpoint = np.asarray(eq["endpoint"])
     has_slopes = eq["duration_terms"].size and design.shape[1] > 1
     if has_slopes:
-        covars, profile = np.unique(np.asarray(design)[:, :-1], axis=0,
-                                    return_inverse=True)
+        covars, profile = np.unique(
+            np.asarray(design)[:, :-1], axis=0, return_inverse=True
+        )
         if len(covars) > 1 and 2 * len(covars) > len(endpoint):
             return
         profile = profile.ravel().astype(np.int32)
@@ -250,15 +270,18 @@ def _cache_cells(eq, design):
 
     inverse = inverse.ravel().astype(np.int32)
     eq["cell_bands"] = jnp.asarray(cells)
-    eq["segment"] = jnp.asarray(inverse[:len(segment)])
-    eq["endpoint"] = jnp.asarray(inverse[len(segment):])
+    eq["segment"] = jnp.asarray(inverse[: len(segment)])
+    eq["endpoint"] = jnp.asarray(inverse[len(segment) :])
 
     # Bound the individual exponentials and the sum of weighted exposures
     # away from both floating-point limits before factoring out exp(xb).
     width = np.asarray(eq["width"])
     info = np.finfo(width.dtype)
-    headroom = min(-np.log(info.tiny), np.log(width.min()) - np.log(info.tiny),
-                   np.log(info.max) - np.log(width.max()) - np.log(len(width)))
+    headroom = min(
+        -np.log(info.tiny),
+        np.log(width.min()) - np.log(info.tiny),
+        np.log(info.max) - np.log(width.max()) - np.log(len(width)),
+    )
     eq["factor_limit"] = jnp.asarray(headroom / 4)
 
 
@@ -274,12 +297,20 @@ def _cell_hazard(xb, eq, multipliers, slopes, cell_integral=None):
         log_end += interaction[endpoint]
 
     def integrate(rate):
-        return segment_sum(eq["width"] * rate, owner, num_segments=xb.size,
-                           indices_are_sorted=True)
+        return segment_sum(
+            eq["width"] * rate,
+            owner,
+            num_segments=xb.size,
+            indices_are_sorted=True,
+        )
 
     def factored():
         rates = jnp.exp(effects)
-        total = integrate(rates[segment]) if cell_integral is None else cell_integral(rates)
+        total = (
+            integrate(rates[segment])
+            if cell_integral is None
+            else cell_integral(rates)
+        )
         return jnp.exp(xb) * total
 
     def combined():
@@ -298,12 +329,15 @@ def _cell_hazard(xb, eq, multipliers, slopes, cell_integral=None):
 def _hazard(xb, beta, design, eq, cell_integral=None):
     # Each time equation ends with its intercept. Duration equations may
     # also carry slopes, with exactly the same design in each later band.
-    multipliers = jnp.stack([jnp.zeros((), dtype=xb.dtype)] + [b[-1] for b in beta])
+    multipliers = jnp.stack(
+        [jnp.zeros((), dtype=xb.dtype)] + [b[-1] for b in beta]
+    )
     ndur = eq["duration_terms"].size
     slopes = None
     if ndur and beta[0].size > 1:
-        slopes = jnp.stack([jnp.zeros_like(beta[0][:-1])] +
-                           [b[:-1] for b in beta[:ndur]])
+        slopes = jnp.stack(
+            [jnp.zeros_like(beta[0][:-1])] + [b[:-1] for b in beta[:ndur]]
+        )
     if "cell_bands" in eq:
         return _cell_hazard(xb, eq, multipliers, slopes, cell_integral)
     log_end = xb + multipliers[eq["endpoint"]].sum(axis=1)
@@ -314,8 +348,12 @@ def _hazard(xb, beta, design, eq, cell_integral=None):
         # Duration is the first band column. Only select the active slopes.
         log_end += (covars * slopes[eq["endpoint"][:, 0]]).sum(axis=1)
         log_rate += (covars[owner] * slopes[eq["segment"][:, 0]]).sum(axis=1)
-    total = segment_sum(eq["width"] * jnp.exp(log_rate), owner,
-                        num_segments=xb.size, indices_are_sorted=True)
+    total = segment_sum(
+        eq["width"] * jnp.exp(log_rate),
+        owner,
+        num_segments=xb.size,
+        indices_are_sorted=True,
+    )
     return eq["fail"] * log_end, total
 
 
@@ -346,8 +384,14 @@ def _hazard_components(beta, X, M, operators=None):
     for j, eq in enumerate(equations):
         stop = start + eq["terms"].size
         ops = None if operators is None else operators[j]
-        event, exposure = _fitted_hazard(beta[j], X[j+1], beta[start:stop],
-                                         X[start+1:stop+1], eq, ops)
+        event, exposure = _fitted_hazard(
+            beta[j],
+            X[j + 1],
+            beta[start:stop],
+            X[start + 1 : stop + 1],
+            eq,
+            ops,
+        )
         events.append(event)
         exposures.append(exposure)
         start = stop
@@ -362,35 +406,48 @@ def python_lli(beta, X, wt, M):
     if len(beta) == start:
         return wt.ravel() * (event_sum - sum(exposures))
 
-    shifts = beta[start:start+count]
-    logits = jnp.stack([b[0] for b in beta[start+count:]])
-    high = [eq["fail"] * u[0] - _scaled_exposure(H, u[0])
-            for eq, u, H in zip(equations, shifts, exposures)]
+    shifts = beta[start : start + count]
+    logits = jnp.stack([b[0] for b in beta[start + count :]])
+    high = [
+        eq["fail"] * u[0] - _scaled_exposure(H, u[0])
+        for eq, u, H in zip(equations, shifts, exposures)
+    ]
     bits = M.get("supportbits")
     if bits is None and logits.size == count:
         # Independent Bernoulli mixing permits K two-point marginal sums.
         logp = log_softmax(jnp.stack((jnp.zeros_like(logits), logits)), axis=0)
-        marginal = [jnp.logaddexp(-H + logp[0, j], h + logp[1, j])
-                    for j, (H, h) in enumerate(zip(exposures, high))]
+        marginal = [
+            jnp.logaddexp(-H + logp[0, j], h + logp[1, j])
+            for j, (H, h) in enumerate(zip(exposures, high))
+        ]
         return wt.ravel() * (event_sum + sum(marginal))
 
-    logp = log_softmax(jnp.append(logits, 0.))
+    logp = log_softmax(jnp.append(logits, 0.0))
     if bits is None:
         # On the full grid the first hazard's bit varies fastest.
         joint = jnp.zeros((event_sum.size, 1), dtype=event_sum.dtype)
         for H, h in zip(exposures, high):
-            joint = jnp.concatenate((joint - H[:, None], joint + h[:, None]), axis=1)
+            joint = jnp.concatenate(
+                (joint - H[:, None], joint + h[:, None]), axis=1
+            )
         joint = joint + logp
     else:
         # Eight contiguous lanes speed CPU derivatives for large five- to
         # seven-cell mixtures. Padded lanes have exactly zero weight.
-        padded = (5 <= bits.shape[0] < 8 and event_sum.size >= 8192
-                  and default_backend() == "cpu")
+        padded = (
+            5 <= bits.shape[0] < 8
+            and event_sum.size >= 8192
+            and default_backend() == "cpu"
+        )
         if padded:
             pad = 8 - bits.shape[0]
             bits = jnp.pad(bits, ((0, pad), (0, 0)), constant_values=False)
             logp = jnp.pad(logp, (0, pad), constant_values=-jnp.inf)
-        joint = logp[None, :] if padded else jnp.zeros((event_sum.size, 1), dtype=event_sum.dtype)
+        joint = (
+            logp[None, :]
+            if padded
+            else jnp.zeros((event_sum.size, 1), dtype=event_sum.dtype)
+        )
         for j, (H, h) in enumerate(zip(exposures, high)):
             joint = joint + jnp.where(bits[:, j], h[:, None], -H[:, None])
         if not padded:
@@ -407,14 +464,16 @@ def _hazard_hessian(beta, design, wt, eq):
 
     def objective(parameters):
         baseline, *terms = unpack(parameters)
-        event, exposure = _fitted_hazard(baseline, design[0], terms, design[1:], eq)
+        event, exposure = _fitted_hazard(
+            baseline, design[0], terms, design[1:], eq
+        )
         return jnp.sum(wt.ravel() * (event - exposure))
 
     return hessian(objective)(flat)
 
 
 def python_hessian(beta, X, wt, M):
-    """Blockwise AD Hessian in Stata's active coefficient order for frailty(none)."""
+    """Return the pooled Hessian in Stata's active coefficient order."""
     equations = _equations(M)
     start = len(equations)
     if len(beta) != start + sum(eq["terms"].size for eq in equations):
@@ -425,12 +484,16 @@ def python_hessian(beta, X, wt, M):
     offset = 0
     for j, eq in enumerate(equations):
         stop = start + eq["terms"].size
-        block = _hazard_hessian([beta[j], *beta[start:stop]],
-                                [X[j+1], *X[start+1:stop+1]], wt, eq)
+        block = _hazard_hessian(
+            [beta[j], *beta[start:stop]],
+            [X[j + 1], *X[start + 1 : stop + 1]],
+            wt,
+            eq,
+        )
         blocks.append(block)
         indices = offset + np.arange(block.shape[0])
-        baseline_order.append(indices[:beta[j].size])
-        time_order.append(indices[beta[j].size:])
+        baseline_order.append(indices[: beta[j].size])
+        time_order.append(indices[beta[j].size :])
         offset += block.shape[0]
         start = stop
     order = np.concatenate(baseline_order + time_order)
