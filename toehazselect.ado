@@ -1,4 +1,4 @@
-*! version 0.6.0-beta.2 09dec2026
+*! version 0.7.0 09dec2026
 program define toehazselect, eclass
         version 16.1
         if replay() {

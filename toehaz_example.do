@@ -2,7 +2,8 @@
 Rotterdam, men's baseline in van der Klaauw and van Ours (2013), Table II.
 Article https://doi.org/10.1002/jae.1265
 Replication data https://doi.org/10.15456/jae.2022320.0731102574
-Requires toehaz 0.6.1 and mlad. Pass the archive CSV to run offline.
+Requires toehaz 0.7.0 and mlad. Pass the archive CSV to run offline.
+Pass select as the second argument to compare the nested supports by BIC.
 This do-file replaces the dataset in memory.
 
 The first hazard is exit to any recorded destination. The sanction hazard
@@ -11,7 +12,12 @@ and covariates reset at each entry. subject(idnr) shares the two latent
 types across a person's spells.
 */
 version 16.1
-args csv
+args csv mode
+if !inlist("`mode'", "", "select") {
+        display as error "The optional second argument is select."
+        exit 198
+}
+
 if `"`csv'"' == "" {
         tempfile input
         local archive https://journaldata.zbw.eu/dataset
@@ -135,3 +141,16 @@ display as text _newline "Rotterdam men, selected results from Table II"
 display as text "People: " as result %9.0fc e(N_subjects) ///
         as text "   Spells: " as result %9.0fc e(N_spells)
 matlist `comparison', format(%9.3f) twidth(20) rowtitle(Effect_or_share)
+
+* Net first-sanction risk from spell entry, per 1,000 spells.
+tempvar risk21
+predict double `risk21', outcome(2) horizon(21)
+toehazmargins, outcome(2) horizons(21) per(1000)
+
+* Optionally compare the one-type model with the paper's two types.
+if "`mode'" == "select" {
+        toehazselect exit_days sanction_days, `design' exclude(p00 p11) ///
+                criterion(bic) starts(2) nolog
+        matrix list e(search)
+        toehazmargins, outcome(2) horizons(21) per(1000)
+}

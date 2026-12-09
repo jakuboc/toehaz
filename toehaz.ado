@@ -1,4 +1,4 @@
-*! version 0.6.1 09dec2026
+*! version 0.7.0 09dec2026
 program define toehaz, eclass
         version 16.1
 
@@ -351,6 +351,7 @@ program define toehaz, eclass
                 if "`calendar'" == "custom" {
                         _toehaz_calgrid `origin' `stop`j'' `fail`j'' ///
                                 `touse' "`calendarcuts'"
+                        local calref`j' = r(reference)
                         local calcuts`j' "`r(cuts)'"
                         local calnames`j' "`r(names)'"
                 }
@@ -369,6 +370,8 @@ program define toehaz, eclass
                         quietly summarize `enddate' if `touse' & ///
                                 (`stop`j'' > 0 | `fail`j''), meanonly
                         local high = `period'ofd(floor(r(max)))
+                        local calfirst`j' = dof`period'(`low')
+                        local calend`j' = dof`period'(`high' + 1)
                         forvalues p = `=`low' + 1'/`high' {
                                 local cut = dof`period'(`p')
                                 local label : display %t`period' `p'
@@ -605,6 +608,11 @@ program define toehaz, eclass
                 ereturn local closed`j' "`closed`j''"
                 if "`calendar'" == "custom" {
                         ereturn local calendarcuts`j' "`calcuts`j''"
+                        ereturn scalar calref`j' = `calref`j''
+                }
+                else if "`calendar'" != "" {
+                        ereturn scalar calfirst`j' = `calfirst`j''
+                        ereturn scalar calend`j' = `calend`j''
                 }
         }
         ereturn scalar N_spells = `N'
@@ -623,6 +631,12 @@ program define toehaz, eclass
         ereturn local failures "`failures'"
         ereturn local cmdline `"`cmdline'"'
         ereturn local cmd toehaz
+        ereturn local predict toehaz_p
+        if "`poolsetup'" == "" {
+                quietly _toehaz_designcheck
+                ereturn local riskdesign `"`r(design)'"'
+                ereturn local riskvars "`r(variables)'"
+        }
         if "`support'" != "" {
                 ereturn local cells "`cells'"
                 ereturn local reference "`reference'"
@@ -687,13 +701,18 @@ program define _toehaz_calgrid, rclass
         }
 
         * Preserve input indices when hazards have different risk windows.
+        local reference 0
         forvalues k = 1/`low' {
                 local cut : word `k' of `cuts'
+                if `cut' <= `first' {
+                        local reference = `k'
+                }
                 if `cut' > `first' {
                         local retained `retained' `cut'
                         local names `names' calcut`k'
                 }
         }
+        return scalar reference = `reference'
         return local cuts "`retained'"
         return local names "`names'"
 end

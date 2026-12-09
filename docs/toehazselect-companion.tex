@@ -8,7 +8,7 @@
 \title{Selecting the support of a timing-of-events model\\
 with \texttt{toehazselect}}
 \author{}
-\date{Technical companion to the public beta, 0.6.0-beta.2\\9 December 2026}
+\date{Technical companion to version 0.7.0\\9 December 2026}
 
 \begin{document}
 \maketitle
@@ -20,7 +20,7 @@ How many of the eight does the sample support? The Stata command
 types, allowing probabilities to reach zero. It compares fitted supports and
 calls \texttt{toehaz} to estimate the selected model and its covariance matrix.
 This article derives the search objective, gives the selection and convergence
-rules, and illustrates their interpretation with a five-type example.
+rules, and illustrates their interpretation with the Rotterdam welfare spells and a five-type simulation.
 \end{abstract}
 
 \section{Joint types and the observed likelihood}
@@ -190,10 +190,38 @@ The last occupied cell in grid order is the log-odds reference.
 aggregates subject scores by cluster. Standard errors condition on the
 chosen support and fixed gaps, omitting uncertainty from selection.
 
+\section{Selecting among the Rotterdam types}
+The men's baseline of van der Klaauw and van Ours \cite{rotterdam}
+specifies two latent types for welfare exit and first sanction. To compare
+this support with a single type, download the examples using \texttt{net get} as in the repository README and run
+\begin{verbatim}
+do toehaz_example.do "" select
+\end{verbatim}
+A local copy of the archive CSV can replace the empty first argument.
+The do-file first reproduces the specified two-type model. It then
+runs the following search with the same covariates, bonus windows, duration
+bands, and Ox calendar boundaries (the local macro \texttt{design}
+is defined in the do-file):
+\begin{verbatim}
+toehazselect exit_days sanction_days, `design' ///
+        exclude(p00 p11) criterion(bic) starts(2) nolog
+matrix list e(search)
+toehazmargins, outcome(2) horizons(21) per(1000)
+\end{verbatim}
+Restricting the grid to \texttt{p10} and \texttt{p01} compares the
+one-type model with the negative association specified by the paper.
+The known two-type fit improves the log likelihood from $-82{,}892.158$
+to $-82{,}889.420$. Its two gaps and one mixing logit add three parameters.
+The improvement of 2.738 is below the BIC threshold
+$3\log(15{,}350)/2$. The selector chooses one type.
+With \texttt{subject(idnr)}, the penalty counts people and the risk
+calculation averages over 17,055 spells. At 21 days the selected fit
+gives 7.665 net first sanctions per 1,000 spells (SE 0.329), compared
+with 7.652 (SE 0.329) for the specified two-type fit. Both standard
+errors condition on their respective supports.
+
 \section{A reproducible five-type example}
-The \href{https://doi.org/10.1002/jae.1265}{Rotterdam} example uses
-\texttt{subject(idnr)} and a known two-cell support. To illustrate searching
-over cells, \texttt{toehazselect\_example.do} simulates 1,000 accounts of
+\texttt{toehazselect\_example.do} simulates 1,000 accounts of
 five equally frequent types across 31 organizations. A zero bit gives
 an event between days 0.8 and 1.2. A one bit gives censoring at day 100.
 There are three hazards and no triggers.
@@ -238,5 +266,12 @@ A Fast Algorithm for Maximum Likelihood Estimation of Mixture Proportions
 Using Sequential Quadratic Programming. \emph{Journal of Computational
 and Graphical Statistics} 29(2), 261--273.
 DOI: \texttt{10.1080/10618600.2019.1689985}.
+\bibitem{rotterdam}
+van der Klaauw, B., and J. C. van Ours (2013).
+Carrot and Stick: How Re-Employment Bonuses and Benefit Sanctions
+Affect Exit Rates from Welfare.
+\emph{Journal of Applied Econometrics} 28(2), 275--296.
+\href{https://doi.org/10.1002/jae.1265}{DOI 10.1002/jae.1265}.
+
 \end{thebibliography}
 \end{document}

@@ -1,6 +1,6 @@
 {smcl}
-{* *! version 0.6.0-beta.2 09dec2026}{...}
-{title:toehazselect (public beta)}
+{* *! version 0.7.0 09dec2026}{...}
+{title:toehazselect}
 
 {pstd}
 Select the support of a joint discrete frailty distribution for two to five
@@ -10,6 +10,10 @@ the selector calls {cmd:toehaz} with {cmd:support()} and the search estimates
 as starting values. {cmd:toehaz} fits its own likelihood using {help mlad}.
 The other cells have probability zero. The standard errors are conditional
 on the selected support and any gaps fixed at the floor.
+
+{pstd}
+After selection, {cmd:predict} and {help toehazmargins} use the final fit.
+Their standard errors condition on the selected support.
 
 {title:Syntax}
 
@@ -135,8 +139,8 @@ the selected support and any fixed gaps.
 {pstd}
 Run {cmd:do toehazselect_example.do} for a synthetic example with five
 equally frequent account types. The package README links the do-file and
-the technical companion. After {cmd:net install toehaz}, use {cmd:net get toehaz}
-with the same {cmd:from()} location to download the example.
+the technical companion. Use {cmd:net get toehaz} with the installation URL, then run
+{cmd:do toehaz_example.do "" select} for the Rotterdam BIC comparison.
 
 {pstd}
 Three durations measured from the same origin. Event 1 can shift hazard 2.

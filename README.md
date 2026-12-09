@@ -10,7 +10,9 @@
 
 The technical companion derives the likelihood, works through a subject’s exposure intervals, and documents the Stata options, starting values, constraints, and inference. [Read the PDF](docs/toehaz-companion.pdf) · [LaTeX source](docs/toehaz-companion.tex)
 
-The package also includes **`toehazselect` (public beta)**. It searches for the occupied cells of a joint frailty distribution and passes the selected cells to `toehaz` for estimation. [Five-type example](#selecting-the-frailty-distribution-public-beta) · [Selector companion (PDF)](docs/toehazselect-companion.pdf) · [LaTeX source](docs/toehazselect-companion.tex)
+The package also includes **`toehazselect`**. It searches for the occupied cells of a joint frailty distribution and passes the selected cells to `toehaz` for estimation. [Five-type example](#selecting-the-frailty-distribution) · [Selector companion (PDF)](docs/toehazselect-companion.pdf) · [LaTeX source](docs/toehazselect-companion.tex)
+
+Use `predict` for individual spells and `toehazmargins` for standardized risks, contrasts, and standard errors. Both commands integrate over the fitted frailty distribution. [Rotterdam prediction example](#predicting-first-sanctions-in-rotterdam)
 
 ## Install
 
@@ -21,7 +23,7 @@ net install mlad, from("https://raw.githubusercontent.com/jakuboc/mlad/main") re
 net install toehaz, from("https://raw.githubusercontent.com/jakuboc/toehaz/main") replace
 ```
 
-The package includes `toehaz` 0.6.1 and `toehazselect` 0.6.0-beta.2. Use `which toehaz` or `which toehazselect` to check the installed version. For offline installation, extract the [v0.6.1 source ZIP](https://github.com/jakuboc/toehaz/archive/refs/tags/v0.6.1.zip) and use the extracted directory in `net install toehaz, from("...") replace`.
+Version 0.7.0 includes `toehaz`, `toehazselect`, `predict` after either estimator, and `toehazmargins`. Use `which toehaz` or `which toehazselect` to check the installed version. For offline installation, extract the [v0.7.0 source ZIP](https://github.com/jakuboc/toehaz/archive/refs/tags/v0.7.0.zip) and use the extracted directory in `net install toehaz, from("...") replace`.
 
 ## Rotterdam welfare spells
 
@@ -47,6 +49,18 @@ The example downloads the archive CSV, prepares the spells, fits the model, and 
 
 The example passes the 14 quarter boundaries from the archived Ox code directly to `calendarcuts()` on the `origin(entry)` clock. It retains the elapsed day cuts at 334, 365, and 396 and moves failures on cutpoints back by a fraction of a day to use the rate immediately before the cut. For ordinary Gregorian quarters, use `calendar(quarter)` with a Stata daily entry date. The journal describes the policy windows in months, and the archive's Ox file estimates an earlier specification with two bonus windows.
 
+## Predicting first sanctions in Rotterdam
+
+After running the Rotterdam example with version 0.7.0, these commands predict the 21-day risk of a first sanction from spell entry and compare two baseline age-band assignments (under 25 and 25–34) after standardizing over the other covariates. Each eligible spell contributes equally. Earlier spells of the same person inform the frailty probabilities at entry.
+
+```stata
+predict double sanction_risk, outcome(2) horizon(21)
+toehazmargins, outcome(2) horizons(7 21) at(age_band=1 2) ///
+        contrast(difference) per(1000)
+```
+
+The example reports net first-sanction risk. At 21 days the overall estimate is **7.652 first sanctions per 1,000 spells** (SE 0.329, 95% CI 7.006–8.298). This net risk uses the sanction hazard with welfare exit excluded from the competing endpoints. The replication encodes the observed sanction date as an external trigger in the exit equation. Forecasts involving the exit hazard require the sanction to be linked as a modeled event (`@2`) if its future timing is unknown. The standard errors use the fitted covariance matrix. See `help toehazmargins` for the risk set, period boundaries, and supported covariate profiles.
+
 ## Three or more events
 
 List one elapsed time and one failure indicator per process, in the same order. Numbered references identify the event that changes a hazard. In this example all accounts are at risk of all three events from signup. An invitation can change the activation rate, and both invitation and activation can change the report rate.
@@ -69,9 +83,17 @@ have exactly zero probability in `e(mixing)`. Use `constraints()` to fix a
 hazard-specific log-rate gap, such as `constraint define 1 [u1]_cons = -30`.
 The two options can be used together.
 
-## Selecting the frailty distribution (public beta)
+## Selecting the frailty distribution
 
 With three hazards, the joint distribution can occupy up to eight cells. The selector tries different sets of cells, estimates their shares and hazard-rate gaps, and fits the best support it found using `toehaz, support(...)`. The default `criterion(ll)` selects the smallest fitted support within `lltol()` of the highest observed total log likelihood. Use `criterion(bic)` to select by BIC. With `subject()`, BIC counts people and the search integrates frailty once per person, as does the final `toehaz` fit.
+
+To compare a single type with the two types allowed in the Rotterdam men's baseline, run the downloaded example with its optional second argument. An empty first argument downloads the archive. You can also supply the path to the archive CSV.
+
+```stata
+do toehaz_example.do "" select
+```
+
+With `exclude(p00 p11) criterion(bic)`, the selector chooses a single type. Its log likelihood is −82,892.158, compared with −82,889.420 for the paper's specified two-type fit. BIC uses the 15,350 people as the sample size. After selection, the example reports 7.665 first sanctions per 1,000 spells at 21 days (SE 0.329).
 
 The [synthetic example](toehazselect_example.do) follows 1,000 accounts across three features. It recovers the five account types used to construct the data, with a share of 0.20 each. After downloading the examples, run:
 

@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 0.6.1 09dec2026}{...}
+{* *! version 0.7.0 09dec2026}{...}
 {title:toehaz}
 
 {pstd}
@@ -329,7 +329,13 @@ shares, the covariance, and the available failures and exposure in each band.
 {title:Examples}
 
 {pstd}
-Use {help toehazselect} (public beta) to search over joint frailty
+Use {cmd:predict} for spell-level
+predictions and {help toehazmargins} for standardized risks, contrasts,
+and standard errors. Both commands use the fitted frailty distribution
+and the available history through the landmark.
+
+{pstd}
+Use {help toehazselect} to search over joint frailty
 supports and estimate the selected model with {cmd:toehaz}.
 
 {pstd}
@@ -344,7 +350,6 @@ selected estimates with Table II.
 
 {phang2}{cmd:net get toehaz, from("https://raw.githubusercontent.com/jakuboc/toehaz/main") replace}{p_end}
 {phang2}{cmd:do toehaz_example.do}{p_end}
-{phang2}{cmd:do toehaz_example.do "/path/to/datacarrotstick.csv"}{p_end}
 
 {pstd}
 The second do-file, {cmd:toehaz_three_example.do}, simulates invitation,

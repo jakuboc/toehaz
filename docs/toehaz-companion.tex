@@ -7,7 +7,7 @@
 
 \title{Timing-of-events models with \texttt{toehaz}}
 \author{}
-\date{Technical companion to version 0.6.1\\9 December 2026}
+\date{Technical companion to version 0.7.0\\9 December 2026}
 
 \begin{document}
 
@@ -20,7 +20,8 @@ events, and the latent log hazards can be correlated across equations.
 This companion derives the subject likelihood, gives the conventions for
 censoring and tied events, and documents estimation and inference. Two
 reproducible examples connect the model parameters to Stata's output,
-including the men's Rotterdam baseline with repeated welfare spells.
+including the men's Rotterdam baseline with repeated welfare spells. We derive
+landmark risks and illustrate covariate standardization for first sanctions.
 \end{abstract}
 
 \tableofcontents
@@ -636,6 +637,71 @@ in \texttt{toehaz\_ll.py}. The files \texttt{toehaz\_em.py} and
 \texttt{toehaz\_em\_setup.py} implement the warm-up. The \texttt{tests/}
 directory includes checks of the likelihood, event ordering, and constrained
 starting values.
+
+\section{Prediction from a landmark}
+Let $a$ be a spell's calendar entry date and $L$ its elapsed landmark.
+A forecast of length $h$ covers $(L,L+h]$. The information set
+$\mathcal H_{a+L}$ includes events at the landmark. For a first-event
+forecast the target and declared competing events must still be event-free.
+A process known to be permanently closed at that instant has zero future
+intensity. Its earlier exposure still contributes to inference about type.
+
+For person $i$, truncate the exposure and event counts of every observed
+spell at the common calendar date $a+L$ and at its own effective endpoint.
+Denote these totals by $H_{ij}(a+L)$ and $D_{ij}(a+L)$ in the notation of
+Section~\ref{sec:lik}. Bayes' rule gives the type weights
+\[
+ w_{im}(a+L)\ \propto\ p_m\exp\!\left[
+ \sum_j D_{ij}(a+L)v_j(m)-\sum_j H_{ij}(a+L)e^{v_j(m)}\right].
+\]
+Normalize the weights to sum to one. At the first entry without history these weights reduce to $p_m$.
+Keep related spells in memory when selecting target spells with
+\texttt{if}. A future spell contributes no exposure to today's posterior.
+
+Let $C$ contain the target $j$ and its declared competing endpoints.
+With a known future rate schedule for type $m$, the cumulative incidence is
+\[
+\begin{aligned}
+ S_{im}(s)&=\exp\!\left\{-\int_0^s
+     \sum_{k\in C}\theta_{ik}(L+u\mid m)\,du\right\},\\
+ F_{ij}(h)&=\sum_m w_{im}(a+L)\int_0^h
+     S_{im}(s)\theta_{ij}(L+s\mid m)\,ds .
+\end{aligned}
+\]
+If intermediate modeled events change the rates, the integrand for each
+type is the expected target intensity times the indicator that all endpoints
+are still event-free, under that type's joint transition process.
+The calculation propagates state probabilities over constant-rate intervals.
+Duration bands measured from a future trigger require integration over its
+possible occurrence times. A modeled trigger is linked by equation number;
+\texttt{scheduled} declares external dates known at the landmark.
+
+\subsection*{First sanctions in Rotterdam}
+After the men's baseline fit, run
+\begin{verbatim}
+predict double sanction_risk, outcome(2) horizon(21)
+toehazmargins, outcome(2) horizons(21) per(1000)
+toehazmargins, outcome(2) horizons(7 21) at(age_band=1 2) ///
+        contrast(difference) per(1000)
+\end{verbatim}
+The second command gives 7.652 first sanctions per 1,000 spells
+(SE 0.329, 95\% interval 7.006--8.298). This is a net risk computed
+with $C=\{2\}$. A prediction of first sanction before welfare exit would
+include exit in $C$. The replication supplies the observed sanction date
+to the exit equation. Forecasts involving that equation should represent
+a future sanction by a modeled trigger if its date is unknown at entry.
+
+The last command assigns each eligible spell to age band 1 and then 2
+(under 25 and 25--34). It recomputes history weights and future rates
+for the target spell, keeping the covariates of related spells observed.
+Each profile mean weights spells equally. The contrast is the second
+mean minus the first at each horizon. If $J$ is the Jacobian of the vector
+of means, their joint covariance is $J\widehat V J'$, using the fitted
+parameter covariance, including its cluster adjustment when requested.
+This conditions on the target population, its histories and fitted support.
+See \texttt{help toehazmargins} for group comparisons, posterior type
+probabilities, instantaneous hazards, state probabilities and restricted
+mean times in states.
 
 \begin{thebibliography}{9}
 
