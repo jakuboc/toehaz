@@ -7,7 +7,7 @@
 
 \title{Timing-of-events models with \texttt{toehaz}}
 \author{}
-\date{Technical companion to version 0.6.0\\9 December 2026}
+\date{Technical companion to version 0.6.1\\9 December 2026}
 
 \begin{document}
 
@@ -471,8 +471,18 @@ gives one baseline duration band. Stata creates the later-band equations.
 duration band. Requires duration cuts. Include their main effects in
 \texttt{x}$j$\texttt{()} when a first-band slope is desired.
 \item[{\texttt{origin()}, \texttt{calendar()}}] Origin gives spell entry on a
-common time scale. Calendar effects require the Stata daily date at entry. Use \texttt{year}, \texttt{quarter}, or
-\texttt{month} and measure elapsed times and cuts in days.
+common time scale. For Gregorian years, quarters, or months, supply the
+Stata daily date at entry and measure elapsed time in days.
+\item[{\texttt{calendarcuts()}}] Supply increasing period starts $c_k$
+on the clock of \texttt{origin()} in place of \texttt{calendar()}.
+A spell entering at $a_i$ crosses $c_k$ after $c_k-a_i$ time units.
+At equality a failure uses the entering period; exposure up to the cut
+uses the preceding period. Each hazard has its own reference period.
+For hazard 1, \texttt{[calcut2\_1]\_cons} is the log rate difference
+from the reference for the period starting at the second supplied cut.
+Cuts outside follow-up retain their indices in the supplied list and
+create no coefficient. \texttt{e(calendarcuts1)} records the cuts used
+by hazard 1.
 \item[{\texttt{shift}$j$\texttt{()}}] Ordered list of \texttt{@k} or numeric trigger-time
 variables. Use \texttt{none} alone to suppress shifts. Two hazards default to
 \texttt{other} in both directions. Three to five default to \texttt{none}. Self-links
@@ -537,10 +547,12 @@ to start the optimization.
 The policy has three windows per year in 2001 and 2002. The external
 triggers are the intersections of the policy years and the elapsed
 duration intervals $(334,365]$, $(365,396]$, and $(396,\infty)$.
-The do-file encodes those intersections and the archived calendar
-quarters with \texttt{shift()} and \texttt{shiftstops()}. It moves a
-failure on a cutpoint back by $10^{-8}$ days to evaluate the rate on
-the left. The sanction shift uses the original observed time.
+The do-file encodes the bonus windows with \texttt{shift1()} and
+\texttt{shiftstops1()}. It passes the 14 interior quarter boundaries from
+the archived Ox calendar to \texttt{calendarcuts()} in both hazards.
+It moves a failure on a calendar, duration, or bonus cutpoint back by
+$10^{-8}$ days to evaluate the rate on the left. The sanction shift
+uses the original observed time.
 
 The sanction log-rate shift is 0.194 and the log likelihood is
 approximately $-82{,}889.420$. The do-file prints selected

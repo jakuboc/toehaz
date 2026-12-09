@@ -2,7 +2,7 @@
 Rotterdam, men's baseline in van der Klaauw and van Ours (2013), Table II.
 Article https://doi.org/10.1002/jae.1265
 Replication data https://doi.org/10.15456/jae.2022320.0731102574
-Requires toehaz 0.6.0 and mlad. Pass the archive CSV to run offline.
+Requires toehaz 0.6.1 and mlad. Pass the archive CSV to run offline.
 This do-file replaces the dataset in memory.
 
 The first hazard is exit to any recorded destination. The sanction hazard
@@ -49,17 +49,9 @@ local x ib1.age_band children partnered nondutch school lostwork ///
         uiexpired joint asylum
 local duration 91 182 273 365 548 730 1095
 
-* Ox uses these quarter endpoints and evaluates failures on their left.
-local calendar 0 90 181 273 365 455 546 638 730 ///
-        820 911 1003 1095 1185 1271 1363
-forvalues q = 2/15 {
-        local low : word `q' of `calendar'
-        local high : word `=`q' + 1' of `calendar'
-        generate double cal`q' = `low' - entry
-        generate double calend`q' = `high' - entry
-        local calstarts `calstarts' cal`q'
-        local calstops `calstops' calend`q'
-}
+* These 14 interior cutoffs define the 15 archived Ox quarters.
+local calendar 90 181 273 365 455 546 638 730 ///
+        820 911 1003 1095 1185 1271
 
 * Intersect each policy year with anticipation, delay and incentive bands.
 * The archived clock uses 365 and 730 as the two year starts.
@@ -96,14 +88,13 @@ foreach hazard in exit sanction {
         drop boundary
 }
 
-local start1 `calstarts' pre1 delay1 post1 pre2 delay2 post2 sanction_start
-local stop1 `calstops' preend1 delayend1 postend1 ///
-        preend2 delayend2 postend2 .
+local start1 pre1 delay1 post1 pre2 delay2 post2 sanction_start
+local stop1 preend1 delayend1 postend1 preend2 delayend2 postend2 .
 local design failures(left_welfare sanctioned) id(spell) subject(idnr) ///
-        x1(`x') x2(`x') origin(entry) ///
+        x1(`x') x2(`x') origin(entry) calendarcuts(`calendar') ///
         duration1(`duration') duration2(`duration') ///
         shift1(`start1') shiftstops1(`stop1') ///
-        shift2(`calstarts') shiftstops2(`calstops') iterate(200)
+        shift2(none) iterate(200)
 
 * Initialize the structural coefficients at the pooled fit. The paper's
 * higher-exit type is p01. The other type, p10, has the higher sanction rate.
@@ -128,12 +119,12 @@ assert e(events1) == 8393 & e(events2) == 2130
 * Compare selected log hazard ratios and the higher-exit type's share.
 matrix `shares' = e(mixing)
 matrix `comparison' = ( ///
-        .194, _b[post1_21_1:_cons] \ ///
-        -.103, _b[post1_16_1:_cons] \ ///
-        -.107, _b[post1_17_1:_cons] \ ///
-        .092, _b[post1_18_1:_cons] \ ///
-        .071, _b[post1_19_1:_cons] \ ///
-        -.010, _b[post1_20_1:_cons] \ ///
+        .194, _b[post1_7_1:_cons] \ ///
+        -.103, _b[post1_2_1:_cons] \ ///
+        -.107, _b[post1_3_1:_cons] \ ///
+        .092, _b[post1_4_1:_cons] \ ///
+        .071, _b[post1_5_1:_cons] \ ///
+        -.010, _b[post1_6_1:_cons] \ ///
         .386, `shares'[1, colnumb(`shares', "p01")])
 matrix rownames `comparison' = sanction delay_2001 ///
         incentive_2001 anticipation_2002 delay_2002 incentive_2002 ///

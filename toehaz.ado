@@ -1,4 +1,4 @@
-*! version 0.6.0 09dec2026
+*! version 0.6.1 09dec2026
 program define toehaz, eclass
         version 16.1
 
@@ -26,8 +26,8 @@ program define toehaz, eclass
         syntax varlist(min=2 max=5 numeric) [if] [in], ///
                 FAILures(varlist min=`hazards' max=`hazards' numeric) ///
                 [ID(varname) SUBJect(varname) `indexed' ///
-                ORigin(varname numeric) ///
-                CALendar(string) TIES(string) FRAILty(string) ///
+                ORigin(varname numeric) CALendar(string) ///
+                CALENDARCuts(numlist ascending) TIES(string) FRAILty(string) ///
                 VCE(string) STARTS(integer 0) ITERate(integer 200) ///
                 STARTMethod(string) EMSteps(numlist integer >0 max=1) ///
                 FROM(name) Constraints(numlist integer >0) TRACE NOLOG ///
@@ -161,10 +161,21 @@ program define toehaz, eclass
                         local fitfrailty none
                 }
         }
-        if ("`calendar'" != "" & "`origin'" == "") | ///
-                !inlist("`calendar'", "", "year", "quarter", "month") {
-                display as error "Specify origin() with calendar(year," ///
-                        " quarter, or month)."
+        if !inlist("`calendar'", "", "year", "quarter", "month") {
+                display as error "Use calendar(year), calendar(quarter), " ///
+                        "or calendar(month)."
+                exit 198
+        }
+        if "`calendarcuts'" != "" {
+                if "`calendar'" != "" {
+                        display as error "Specify only one of calendar() " ///
+                                "and calendarcuts()."
+                        exit 198
+                }
+                local calendar custom
+        }
+        if "`calendar'" != "" & "`origin'" == "" {
+                display as error "Calendar effects require origin()."
                 exit 198
         }
         if `starts' < 0 | `iterate' < 1 {
@@ -337,7 +348,13 @@ program define toehaz, eclass
                         exit 2000
                 }
 
-                if "`calendar'" != "" {
+                if "`calendar'" == "custom" {
+                        _toehaz_calgrid `origin' `stop`j'' `fail`j'' ///
+                                `touse' "`calendarcuts'"
+                        local calcuts`j' "`r(cuts)'"
+                        local calnames`j' "`r(names)'"
+                }
+                else if "`calendar'" != "" {
                         tempvar enddate
                         quietly generate double `enddate' = ///
                                 `origin' + `stop`j'' if `touse'
@@ -586,6 +603,9 @@ program define toehaz, eclass
                 ereturn local shift`j' "`shift`j''"
                 ereturn local shiftcuts`j' "`shiftcuts`j''"
                 ereturn local closed`j' "`closed`j''"
+                if "`calendar'" == "custom" {
+                        ereturn local calendarcuts`j' "`calcuts`j''"
+                }
         }
         ereturn scalar N_spells = `N'
         ereturn scalar N_subjects = `subjects'
@@ -596,6 +616,7 @@ program define toehaz, eclass
         ereturn local frailty "`frailty'"
         ereturn local startmethod "`startmethod'"
         ereturn local calendar "`calendar'"
+        ereturn local calendarcuts "`calendarcuts'"
         ereturn local origin "`origin'"
         ereturn local ties "`ties'"
         ereturn local times "`varlist'"
@@ -637,6 +658,44 @@ program define toehaz, eclass
         if "`startmethod'" == "em" {
                 _estimates unhold `previous', not
         }
+end
+
+program define _toehaz_calgrid, rclass
+        version 16.1
+        args origin stop failure touse cuts
+        tempname first
+        quietly summarize `origin' if `touse' & ///
+                (`stop' > 0 | `failure'), meanonly
+        scalar `first' = r(min)
+
+        * Find the last cut reached by exposure or a failure. Compare on
+        * the elapsed clock, as in the likelihood, also for fractional cuts.
+        local low 0
+        local high : word count `cuts'
+        while `low' < `high' {
+                local mid = ceil((`low' + `high') / 2)
+                local cut : word `mid' of `cuts'
+                quietly count if `touse' & (`stop' > 0 | `failure') & ///
+                        (`stop' > (`cut' - `origin') | ///
+                        (`failure' & `stop' == (`cut' - `origin')))
+                if r(N) {
+                        local low = `mid'
+                }
+                else {
+                        local high = `mid' - 1
+                }
+        }
+
+        * Preserve input indices when hazards have different risk windows.
+        forvalues k = 1/`low' {
+                local cut : word `k' of `cuts'
+                if `cut' > `first' {
+                        local retained `retained' `cut'
+                        local names `names' calcut`k'
+                }
+        }
+        return local cuts "`retained'"
+        return local names "`names'"
 end
 
 program define _toehaz_run, eclass

@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 0.6.0 09dec2026}{...}
+{* *! version 0.6.1 09dec2026}{...}
 {title:toehaz}
 
 {pstd}
@@ -20,6 +20,7 @@ log likelihood, automatic gradient, and automatic Hessian.
 {cmd:shiftcuts}{it:j}{cmd:(}{it:numlist}{cmd:)}
 {cmd:shiftstops}{it:j}{cmd:(}{it:stops}{cmd:)} {cmd:closed}{it:j}
 {cmd:origin(}{it:datevar}{cmd:)} {cmd:calendar(}{it:unit}{cmd:)}
+{cmd:calendarcuts(}{it:numlist}{cmd:)}
 {cmd:ties(}{it:order}{cmd:)} {cmd:frailty(}{it:model}{cmd:)}
 {cmd:support(}{it:cellnames}{cmd:)}
 {cmd:vce(}{it:vcetype}{cmd:)} {cmd:starts(}{it:#}{cmd:)}
@@ -119,6 +120,19 @@ calendar boundaries. An event on January 1 uses the new year's coefficient.
 The earliest observed period is the reference separately in each equation.
 Examples of coefficient names are {cmd:[cal2020_1]_cons} and
 {cmd:[cal2020q2_2]_cons}.
+
+{phang}
+{cmd:calendarcuts()} specifies strictly increasing period starts on the
+same absolute clock as {cmd:origin()}. Use it in place of {cmd:calendar()}
+for an irregular or historical calendar. For example, with
+{cmd:origin(entry) calendarcuts(90 181)}, a spell entering at 80 crosses
+the first cut after 10 time units. A failure at that instant uses the new
+period. Exposure up to the cut belongs to the preceding period.
+Each hazard uses its earliest observed period as the reference. The
+coefficient {cmd:[calcut2_1]_cons} is the effect in hazard 1 of the
+period starting at the second supplied cut, relative to that reference.
+Cuts outside a hazard's follow-up are skipped, with the original numbering
+retained. A censoring at the last cut alone contributes no new period.
 
 {phang}
 {cmd:shift1()} and {cmd:shift2()} list the triggers entering the indicated
@@ -348,6 +362,10 @@ invitation. Both earlier events can affect reporting.
 {cmd:e(N)} and {cmd:e(N_subjects)} count people, {cmd:e(N_spells)} counts
 rows, and {cmd:e(sample)} marks spells. The identifier names are stored in
 {cmd:e(subject)} and {cmd:e(id)} when specified.
+With custom periods, {cmd:e(calendar)} is {cmd:custom},
+{cmd:e(calendarcuts)} records the supplied cuts, and
+{cmd:e(calendarcuts1)}, ..., {cmd:e(calendarcutsK)} record the cuts
+used by each hazard.
 {cmd:e(events1)}, {cmd:e(events2)}, {cmd:e(shortened1)}, and
 {cmd:e(shortened2)} describe effective follow-up. Every numbered result extends through hazard K.
 {cmd:e(durint1)}, {cmd:e(durint2)}, {cmd:e(shiftstops1)}, and

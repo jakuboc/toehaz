@@ -68,6 +68,18 @@ toehaz t1 t2, failures(d1 d2) x1(x) shift1(other extra) ///
         origin(entry) ties(ordering) frailty(none) from(initial) nolog
 assert abs(e(ll) - oldll) < 1e-6
 
+* The same month boundaries on the absolute daily clock reproduce the fit.
+matrix month_b = e(b)
+matrix month_V = e(V)
+local jan = td(01jan2020)
+local feb = td(01feb2020)
+quietly toehaz t1 t2, failures(d1 d2) x1(x) shift1(other extra) ///
+        shiftcuts1(3) shiftcuts2(5) duration1(15) calendarcuts(`jan' `feb') ///
+        origin(entry) ties(ordering) frailty(none) nolog
+assert e(converged) & abs(e(ll) - oldll) < 1e-7
+mata: assert(mreldif(st_matrix("month_b"), st_matrix("e(b)")) < 1e-7)
+mata: assert(mreldif(st_matrix("month_V"), st_matrix("e(V)")) < 1e-7)
+
 * One order applied to all ties agrees with the same per-subject order.
 replace ordering = 2
 toehaz t1 t2, failures(d1 d2) ties(second) frailty(none) nolog

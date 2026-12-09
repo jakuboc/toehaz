@@ -21,7 +21,7 @@ net install mlad, from("https://raw.githubusercontent.com/jakuboc/mlad/main") re
 net install toehaz, from("https://raw.githubusercontent.com/jakuboc/toehaz/main") replace
 ```
 
-The package includes `toehaz` 0.6.0 and `toehazselect` 0.6.0-beta.2. Use `which toehaz` or `which toehazselect` to check the installed version. For offline installation, extract the [v0.6.0 source ZIP](https://github.com/jakuboc/toehaz/archive/refs/tags/v0.6.0.zip) and use the extracted directory in `net install toehaz, from("...") replace`.
+The package includes `toehaz` 0.6.1 and `toehazselect` 0.6.0-beta.2. Use `which toehaz` or `which toehazselect` to check the installed version. For offline installation, extract the [v0.6.1 source ZIP](https://github.com/jakuboc/toehaz/archive/refs/tags/v0.6.1.zip) and use the extracted directory in `net install toehaz, from("...") replace`.
 
 ## Rotterdam welfare spells
 
@@ -45,7 +45,7 @@ The example downloads the archive CSV, prepares the spells, fits the model, and 
 | 2002 first month eligible | 0.071 | 0.071 |
 | 2002 incentive after first month | −0.010 | −0.010 |
 
-The example uses the quarter boundaries from the archived Ox code and elapsed day cuts at 334, 365, and 396. Failures on cutpoints use the rate immediately before the cut. The journal describes the policy windows in months, and the archive's Ox file estimates an earlier specification with two bonus windows.
+The example passes the 14 quarter boundaries from the archived Ox code directly to `calendarcuts()` on the `origin(entry)` clock. It retains the elapsed day cuts at 334, 365, and 396 and moves failures on cutpoints back by a fraction of a day to use the rate immediately before the cut. For ordinary Gregorian quarters, use `calendar(quarter)` with a Stata daily entry date. The journal describes the policy windows in months, and the archive's Ox file estimates an earlier specification with two bonus windows.
 
 ## Three or more events
 
@@ -87,6 +87,7 @@ matrix list e(search)
 
 - `frailty(joint)` estimates a probability for each of the 2^K latent types, where K is the number of hazards. `frailty(independent)` fits independent frailty distributions, and `frailty(none)` fits ordinary hazards without frailty.
 - `subject(person_id)` shares one frailty draw across a person's spells. `e(N)` and `e(N_subjects)` count people, `e(N_spells)` counts rows, and `e(sample)` marks the spells used.
+- `origin(entry) calendarcuts(90 181)` starts new calendar periods at 90 and 181 on the entry clock. Each hazard estimates its own effects relative to its earliest observed period. A failure exactly on a cut uses the entering period.
 - `shift1(@2) shift2(none)` lets the first sanction shift the exit hazard. With three or more hazards, shifts default to none. Use `shift3(@1 @2)` for modeled events or supply observed trigger-time variables.
 - `shiftstops1(bonus_end)` ends an external trigger's effect at its spell-specific elapsed stop time. Supply a stop variable or a dot per trigger. An event on a stop uses the ending window unless another trigger takes over at that instant.
 - With `duration1(90 180)`, `durint1(c.age)` lets the slope on age vary across the duration bands. Include `c.age` in `x1()` to fit its first-band slope.
