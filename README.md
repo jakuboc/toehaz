@@ -16,6 +16,8 @@ Use `predict` for individual spells and `toehazmargins` for standardized risks, 
 
 ## Install
 
+Version 0.7.2 adds `entryactive#()` for first events already active at spell entry.
+
 In Stata 16.1 or later with Python, JAX, NumPy, and SciPy configured, run
 
 ```stata
@@ -23,7 +25,7 @@ net install mlad, from("https://raw.githubusercontent.com/jakuboc/mlad/main") re
 net install toehaz, from("https://raw.githubusercontent.com/jakuboc/toehaz/main") replace
 ```
 
-Use `which toehaz` to check for version 0.7.1. When updating in an open Stata session, run `discard` before fitting or restoring estimates. For offline installation, download the source ZIP, extract it, and point `net install toehaz, from("...") replace` at the directory containing `toehaz.pkg`. [Download version 0.7.1](https://github.com/jakuboc/toehaz/archive/refs/tags/v0.7.1.zip)
+Use `which toehaz` to check for version 0.7.2. When updating in an open Stata session, run `discard` before fitting or restoring estimates. For offline installation, download the source ZIP, extract it, and point `net install toehaz, from("...") replace` at the directory containing `toehaz.pkg`. [Download version 0.7.2](https://github.com/jakuboc/toehaz/archive/refs/tags/v0.7.2.zip)
 
 ## Rotterdam welfare spells
 
@@ -62,6 +64,18 @@ toehazmargins, outcome(2) horizons(7 21) at(age_band=1 2) ///
 The example reports net first-sanction risk. At 21 days the overall estimate is **7.652 first sanctions per 1,000 spells** (SE 0.329, 95% CI 7.006–8.298). This net risk uses the sanction hazard with welfare exit excluded from the competing endpoints. The replication encodes the observed sanction date as an external trigger in the exit equation. Forecasts involving the exit hazard require the sanction to be linked as a modeled event (`@2`) if its future timing is unknown. The standard errors use the fitted covariance matrix. See `help toehazmargins` for the risk set, period boundaries, and supported covariate profiles.
 
 ## Event timing and overlapping shifts
+
+When a first event is already active at spell entry, specify its indicator
+in the fit, for example `entryactive3(invited_at_signup)`. Code the event's
+duration and failure indicator as zero for those spells. An invitation then
+changes the receiving hazards from signup and starts their invitation-shift
+clocks, with no waiting time or invitation failure in its own equation.
+An unflagged event at zero contributes its incident density. An unflagged
+censoring at zero leaves the invitation shift off. The fit conditions on the
+recorded entry state. Selection into that state before signup is outside
+the model. The same option works in `toehazselect`. Downstream forecasts
+can include accounts already invited, while `intervene(3)` compares first
+invitations among accounts still eligible at the landmark.
 
 `shiftinteract2(1 2)` adds one log-rate coefficient while the first and second shifts listed for equation 2 are both active. Each shift retains its own clock. Independently, `toehazmargins, intervene(3)` compares forcing event 3 at the landmark with suppressing it through the horizon. Both arms use the pre-intervention frailty posterior. Other modeled events follow their arm-specific hazards.
 

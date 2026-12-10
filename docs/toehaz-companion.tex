@@ -7,7 +7,7 @@
 
 \title{Timing-of-events models with \texttt{toehaz}}
 \author{}
-\date{Technical companion to version 0.7.1\\10 December 2026}
+\date{Technical companion to version 0.7.2\\10 December 2026}
 
 \begin{document}
 
@@ -126,19 +126,39 @@ sanction need not equal $\exp(\delta)$.
 
 \section{Observation, triggers and ties}\label{sec:history}
 Each row supplies a recorded time $y_{ij}\ge0$ and failure indicator $d_{ij}$
-for each hazard. A zero indicator denotes right censoring. A modeled source
-\texttt{@k} supplies its recorded failure time if $d_{ik}=1$. An external variable
+for each hazard. Write $b_{ij}=1$ if first event $j$ is known to be
+active at entry, and $b_{ij}=0$ otherwise. An active entry state requires
+$(y_{ij},d_{ij})=(0,0)$. A modeled source \texttt{@k} supplies onset zero
+when $b_{ik}=1$, the recorded event time when $d_{ik}=1$, and no onset for
+a right-censored source. An external variable
 supplies an elapsed trigger time directly and receives no separate likelihood
 contribution. A missing external start denotes an absent trigger. A negative
 external start places the trigger before time zero, with its lag clock already
 running at entry.
+
+At elapsed time zero, the source contribution and its downstream effects
+depend on two distinct observations:
+\begin{center}
+\begin{tabular}{ccll}
+$b_{ij}$ & $d_{ij}$ & Source likelihood & Downstream onset \\
+\hline
+1 & 0 & $1$ & Before entry-day failures \\
+0 & 1 & $\theta_{ij}(0\mid v_{ij})$ & At failure, in tie order \\
+0 & 0 & $1$ & No observed onset
+\end{tabular}
+\end{center}
+For $b_{ij}=1$, the shift clock starts at entry. Later triggers can activate
+an overlap without resetting that clock. The model conditions on the known
+state and uses the same fitted mixing distribution at spell entry. It does
+not estimate selection into the state before observation. Prior spells of
+the same subject can still inform the posterior under \texttt{subject()}.
 
 \subsection*{Effective observation windows}
 Let $\mathcal O_j$ contain the modeled sources of hazard $j$ for which
 \texttt{closed} was omitted. The endpoint and indicator used in the likelihood are
 \begin{equation}
  y^*_{ij}=\min\!\left(\{y_{ij}\}\cup
-      \{y_{ik}:k\in\mathcal O_j,\ d_{ik}=0\}\right),\qquad
+      \{y_{ik}:k\in\mathcal O_j,\ d_{ik}=0,\ b_{ik}=0\}\right),\quad
  d^*_{ij}=d_{ij}\mathrm{I}(y^*_{ij}=y_{ij}).
  \label{eq:risk}
 \end{equation}
@@ -471,6 +491,10 @@ interactions are allowed in covariate lists.
 \begin{description}
 \item[{\texttt{failures()}, \texttt{id()}}] One 0/1 failure per time, in matching order.
 The optional ID must uniquely identify estimation rows.
+\item[{\texttt{entryactive}$j$\texttt{(indicator)}}] Spell-level 0/1
+indicator of a known active first event at entry (Section~\ref{sec:history}).
+The default is zero for every spell. The fit stores the variable name in
+\texttt{e(entryactive}$j$\texttt{)} for postestimation.
 \item[{\texttt{subject()}}] Subject identifier common to all spells sharing
 a latent type. Numeric and string identifiers are supported. Without
 \texttt{subject()}, one spell is one subject.
@@ -681,7 +705,12 @@ Section~\ref{sec:lik}. Bayes' rule gives the type weights
  w_{im}(a+L)\ \propto\ p_m\exp\!\left[
  \sum_j D_{ij}(a+L)v_j(m)-\sum_j H_{ij}(a+L)e^{v_j(m)}\right].
 \]
-Normalize the weights to sum to one. At the first entry without history these weights reduce to $p_m$.
+Normalize the weights to sum to one. A known entry state contributes
+$D_{ij}=H_{ij}=0$ in its source equation. At the first entry, in the
+absence of incident failures, the weights therefore equal $p_m$. In a
+downstream forecast the event is already in the history and its lag is
+$L$. A first-event forecast excludes spells already in the target state
+or a declared competing state.
 Keep related spells in memory when selecting target spells with
 \texttt{if}. A future spell contributes no exposure to today's posterior.
 
@@ -743,7 +772,8 @@ nonterminal event distinct from the target. Each spell must be under
 observation, event-free for the selected event and endpoints, and eligible
 for the intervention immediately before $L$. An observed event or endpoint
 at exactly $L$ leaves a previously eligible spell in this cohort. Exposure
-up to $L$ informs the posterior and only failures strictly before $L$ enter
+up to $L$ informs the posterior. A spell already in state $k$ at entry
+is ineligible even at $L=0$. Only incident failures strictly before $L$ enter
 its event counts, including in other spells of the same subject. The forced
 event comes first at $L$, without an event-density factor in the common
 posterior. All remaining transitions follow their arm-specific fitted

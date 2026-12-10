@@ -1,5 +1,5 @@
 {smcl}
-{* version 0.7.1, 10dec2026}{...}
+{* version 0.7.2, 10dec2026}{...}
 {title:toehazselect}
 
 {pstd}
@@ -34,6 +34,13 @@ and final {cmd:toehaz} fit share the person's type across all their spells.
 The BIC sample size counts people. Add {cmd:id(spellid)} to verify spell
 uniqueness. {cmd:e(N_subjects)} counts people and {cmd:e(N_spells)} counts
 estimation rows.
+
+{pstd}
+{cmd:entryactive}{it:j}{cmd:(}{it:indicator}{cmd:)} has the same meaning as
+in {help toehaz}. The pooled model, search, and final fit condition on the
+known spell-entry state. It contributes no exposure or incident failure to
+equation {it:j}. Receiving hazards use its fitted shifts from entry.
+The final fit saves the indicator name for prediction.
 
 {title:Model and search}
 

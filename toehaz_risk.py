@@ -13,7 +13,7 @@ from toehaz_design import validate_design
 
 jax.config.update("jax_enable_x64", True)
 
-FORECAST_API = 1
+FORECAST_API = 2
 
 
 @jax.tree_util.register_pytree_node_class
@@ -192,6 +192,24 @@ class RiskDesign:
         self.policy = int(policy) - 1 if policy else None
         self.left = self.policy is not None or bool(local("lefthistory"))
         self.cutoff = np.nextafter(self.L, -np.inf) if self.left else self.L
+        self.occurred = self.D == 1
+        self.observed = self.occurred & (self.T <= self.cutoff[:, None])
+        for j in range(self.K):
+            name = local(f"entryactive{j + 1}")
+            if name:
+                flag = column(name)
+                if not np.isin(flag, [0, 1]).all():
+                    raise ValueError(f"{name} must equal 0 or 1.")
+                active = flag == 1
+                at_origin = (self.T[:, j] == 0) & (self.D[:, j] == 0)
+                if np.any(active & ~at_origin):
+                    raise ValueError(
+                        "An active entry state requires zero duration and "
+                        f"zero failure in hazard {j + 1}."
+                    )
+                # Entry states precede even a left-limit policy at time zero.
+                self.occurred[active, j] = True
+                self.observed[active, j] = True
         from toehaz_future import closure_links
 
         endpoints = () if self.stat == "posterior" else self.causes
@@ -324,9 +342,10 @@ class RiskDesign:
         closed = np.array(
             [bool(local(f"closed{j + 1}")) for j in range(self.K)]
         )
-        self.closed = closed & (self.D == 0) & (self.T <= self.cutoff[:, None])
+        self.closed = (
+            closed & ~self.occurred & (self.T <= self.cutoff[:, None])
+        )
         self.failed = (self.D == 1) & (self.end == self.T)
-        self.observed = (self.D == 1) & (self.T <= self.cutoff[:, None])
         for j, blockers in self.blockers.items():
             for k in blockers:
                 # The blocker establishes nonoccurrence only if the
@@ -338,9 +357,9 @@ class RiskDesign:
                 )
 
         for j in [] if self.stat == "posterior" else self.causes:
-            good &= ((self.end[:, j] >= self.L) | self.closed[:, j]) & ~(
-                self.failed[:, j] & (self.end[:, j] <= self.cutoff)
-            )
+            good &= (
+                (self.end[:, j] >= self.L) | self.closed[:, j]
+            ) & ~self.observed[:, j]
         if self.policy is not None:
             for k in self.blockers.get(self.policy, ()):
                 good &= (
@@ -362,17 +381,25 @@ class RiskDesign:
                     )
                 tied = (
                     happened
+                    & self.observed[:, j]
                     & self.failed[:, j]
                     & (self.T[:, j] == self.T[:, k])
                 )
                 if np.any(tied):
+                    if np.any(tied & (self.D[:, k] == 0)):
+                        raise ValueError(
+                            "An incident failure follows a closure already "
+                            "active at entry."
+                        )
                     self.check_order(j, k, tied)
 
         self.keep = np.flatnonzero(good)
         if not len(self.keep) and not local("generate"):
             raise ValueError("No complete subjects at risk at the landmark.")
         self.events = self.failed & (self.end <= self.cutoff[:, None])
-        if not pooled and np.any((self.observed & ~self.events)[self.keep]):
+        if not pooled and np.any(
+            (self.observed & (self.D == 1) & ~self.events)[self.keep]
+        ):
             raise ValueError(
                 "A pre-landmark failure follows loss of its modeled hazard "
                 "history; the conditional frailty weights are unidentified "
@@ -500,11 +527,11 @@ class RiskDesign:
                 start = self.column(token)
             else:
                 start = np.where(
-                    self.D[:, source] == 1, self.T[:, source], np.inf
+                    self.occurred[:, source], self.T[:, source], np.inf
                 )
                 if not loc(f"closed{source + 1}"):
                     self.end[:, j] = np.where(
-                        self.D[:, source] == 0,
+                        ~self.occurred[:, source],
                         np.minimum(self.end[:, j], self.T[:, source]),
                         self.end[:, j],
                     )
@@ -519,8 +546,7 @@ class RiskDesign:
             if stop_source is not None:
                 # Check that the modeled stop agrees with observed exposure.
                 event = np.where(
-                    (self.D[:, stop_source] == 1)
-                    & (self.T[:, stop_source] <= self.cutoff),
+                    self.observed[:, stop_source],
                     self.T[:, stop_source],
                     np.inf,
                 )
@@ -540,7 +566,9 @@ class RiskDesign:
                 stop = event
             stop_sources.append(stop_source)
             known_start = (
-                np.isfinite(start) if source is None else start <= self.cutoff
+                np.isfinite(start)
+                if source is None
+                else self.observed[:, source]
             )
             if stop_source is None and np.any(known_start & (stop < start)):
                 raise ValueError("A trigger stop precedes its start.")
@@ -660,7 +688,7 @@ class RiskDesign:
                 s, e = start[ids, None], stop[ids, None]
                 if source is not None:
                     # Future observed modeled events never enter a projection.
-                    s = np.where(s <= L, s, np.inf)
+                    s = np.where(self.observed[ids, source, None], s, np.inf)
                 edges.extend((s + lag, e))
                 blocks.append((s, lag, values, e))
             groups.append((base, blocks))

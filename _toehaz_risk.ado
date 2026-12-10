@@ -1,4 +1,4 @@
-*! version 0.7.1 10dec2026
+*! version 0.7.2 10dec2026
 program define _toehaz_risk, rclass
         version 16.1
         syntax [if] [in], OUTcome(integer) HOrizons(numlist >=0 sort) ///
@@ -76,8 +76,12 @@ program define _toehaz_risk, rclass
                 local calref`j' = e(calref`j')
                 local calendarcuts`j' `e(calendarcuts`j')'
                 foreach opt in duration shift shiftstops shiftcuts ///
-                        shiftinteract closed {
+                        shiftinteract closed entryactive {
                         local `opt'`j' `e(`opt'`j')'
+                }
+                if "`entryactive`j''" != "" {
+                        confirm numeric variable `entryactive`j'', exact
+                        local protected `protected' `entryactive`j''
                 }
                 local protected `protected' `shift`j'' `shiftstops`j''
                 local first`j' = e(calfirst`j')
@@ -196,7 +200,7 @@ def _toehaz_run_risk():
     try:
         import toehaz_risk
 
-        if getattr(toehaz_risk, "FORECAST_API", None) != 1:
+        if getattr(toehaz_risk, "FORECAST_API", None) != 2:
             raise ValueError(
                 "Load the ado and Python files from the same toehaz version."
             )

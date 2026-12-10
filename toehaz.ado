@@ -1,4 +1,4 @@
-*! version 0.7.1 10dec2026
+*! version 0.7.2 10dec2026
 program define toehaz, eclass
         version 16.1
 
@@ -22,6 +22,7 @@ program define toehaz, eclass
                         DURINT`j'(varlist fv numeric) SHIFT`j'(string) ///
                         SHIFTCuts`j'(numlist ascending >0) ///
                         SHIFTSTOPS`j'(string) CLOSED`j' ///
+                        ENTRYActive`j'(varname numeric) ///
                         SHIFTINTERact`j'(numlist integer >0 min=2 max=2)
         }
         syntax varlist(min=2 max=5 numeric) [if] [in], ///
@@ -271,6 +272,29 @@ program define toehaz, eclass
                 quietly generate byte `fail`j'' = `d`j'' if `touse'
                 quietly generate double `observed`j'' = `t`j'' ///
                         if `touse' & `d`j''
+
+                if "`entryactive`j''" != "" {
+                        local active `entryactive`j''
+                        capture assert inlist(`active', 0, 1) if `touse'
+                        if _rc {
+                                display as error "entryactive`j'() " ///
+                                        "must equal 0 or 1 in the sample."
+                                exit 459
+                        }
+
+                        capture assert `t`j'' == 0 & `d`j'' == 0 ///
+                                if `touse' & `active'
+                        if _rc {
+                                display as error "An active entry state " ///
+                                        "requires zero duration and zero " ///
+                                        "failure in hazard `j'."
+                                exit 459
+                        }
+
+                        * A known entry state supplies only a trigger onset.
+                        quietly replace `observed`j'' = 0 ///
+                                if `touse' & `active'
+                }
         }
 
         forvalues j = 1/`hazards' {
@@ -321,7 +345,7 @@ program define toehaz, eclass
                                 if "`closed`source''" == "" {
                                         quietly replace `stop`j'' = ///
                                                 min(`stop`j'', `t`source'') ///
-                                                if `touse' & !`d`source''
+                                                if `touse' & missing(`v')
                                 }
                         }
                         else {
@@ -441,6 +465,7 @@ program define toehaz, eclass
                                 local rj `rank`j''
                                 local rs `rank`source''
                                 quietly count if `touse' & `fail`j'' & ///
+                                        `d`source'' & ///
                                         `stop`j'' == `v' & ( ///
                                         !inrange(`rj', 1, `hazards') | ///
                                         !inrange(`rs', 1, `hazards') | ///
@@ -456,6 +481,10 @@ program define toehaz, eclass
                                 tempvar prior
                                 quietly generate byte `prior' = ///
                                         (`rs' < `rj') if `touse'
+                                if "`entryactive`source''" != "" {
+                                        quietly replace `prior' = 1 if ///
+                                                `touse' & `entryactive`source''
+                                }
                                 local extra `extra' `prior'
                                 local keys `keys' prior`j'_`number'
                         }
@@ -632,6 +661,7 @@ program define toehaz, eclass
                 ereturn local shift`j' "`shift`j''"
                 ereturn local shiftcuts`j' "`shiftcuts`j''"
                 ereturn local closed`j' "`closed`j''"
+                ereturn local entryactive`j' "`entryactive`j''"
                 if "`calendar'" == "custom" {
                         ereturn local calendarcuts`j' "`calcuts`j''"
                         ereturn scalar calref`j' = `calref`j''

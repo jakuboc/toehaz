@@ -1,5 +1,5 @@
 {smcl}
-{* version 0.7.1, 10dec2026}{...}
+{* version 0.7.2, 10dec2026}{...}
 {title:Predictions and standardized comparisons after toehaz and toehazselect}
 
 {pstd}
@@ -129,7 +129,7 @@ For prospective predictions, the target and each specified competing event
 must be observed event-free up
 to that instant. An event in either at the landmark excludes that person.
 Right censoring exactly at the landmark contributes survival to that time.
-For an equation fitted with {cmd:closed#}, a recorded nonfailure ending
+For an equation fitted with {cmd:closed#}, ordinary censoring ending
 at or before the landmark establishes permanent closure. Its earlier
 exposure contributes to the frailty posterior and its subsequent hazard is
 zero. This applies to the target, competing endpoints, and intermediate
@@ -137,6 +137,19 @@ events. A closure observed after the landmark never determines a forecast.
 Future death or continued employment is never an eligibility requirement.
 The fitted durations and event flags define observed histories and must be
 present. Noneligible individuals have missing individual predictions.
+
+{pstd}
+When the fit includes {cmd:entryactive}{it:j}{cmd:()}, flagged spells
+begin with event {it:j} already in their history, even at landmark zero.
+Its shift clock runs from spell entry. It contributes no event count or
+exposure to the frailty posterior. A first-event forecast for a different
+outcome can include these spells if they meet its other eligibility rules.
+They are outside the risk set when {it:j} is the target, a competing
+endpoint, or the event chosen in {cmd:intervene()}. If a declared
+{cmd:closeon()} rule uses {it:j} as a blocker, that closure takes effect
+from entry. Retain the entry indicator when restoring estimates. When
+{cmd:e(sample)} is unavailable after {cmd:estimates use}, give
+{cmd:toehazmargins} an explicit {cmd:if} or {cmd:in} for the forecast cohort.
 
 {pstd}
 Within a frailty type, let H_j denote cumulative baseline hazard through the

@@ -68,7 +68,7 @@ def forecast_equations(model):
                 else:
                     # An unobserved endpoint of the prediction cannot trigger
                     # another transition before the prediction itself ends.
-                    opens = (start <= model.cutoff) | (
+                    opens = model.observed[:, source] | (
                         source not in model.causes
                     )
                     opens &= ~model.closed[:, source]

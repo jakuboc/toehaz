@@ -8,7 +8,7 @@
 \title{Selecting the support of a timing-of-events model\\
 with \texttt{toehazselect}}
 \author{}
-\date{Technical companion to version 0.7.1\\10 December 2026}
+\date{Technical companion to version 0.7.2\\10 December 2026}
 
 \begin{document}
 \maketitle
@@ -36,6 +36,15 @@ calendar effects, trigger timing, and tied failures enter these quantities
 exactly as in \texttt{toehaz}. The timing-of-events model follows Abbring
 and van den Berg \cite{abbring}. The distribution of latent rates is
 discrete in the tradition of Heckman and Singer \cite{heckman}.
+
+With \texttt{entryactive}$j$\texttt{(indicator)}, a flagged spell starts
+with first event $j$ already active. Its source equation has
+$d^*_{ij}=\Theta^0_{ij}=0$ and contributes one for every type. Its
+downstream lag clock starts at zero in the pooled fit, each candidate
+likelihood and the final fit. An unflagged failure at zero contributes its
+endpoint density; an unflagged censoring at zero leaves the shift off.
+The search conditions on the entry state. Selection into that state
+before observation is outside the likelihood.
 
 Let $m=(m_1,\ldots,m_K)\in\{0,1\}^K$ denote a joint type with
 probability $p_m$. Hazard $j$ has log frailty $v_j(m)=m_j\Delta_j$,
@@ -255,6 +264,8 @@ standardized risk is
 \texttt{intervene()} forces a modeled first event at $L$ in one arm and
 suppresses it through $h$ in the other. The forced occurrence activates
 its fitted shifts without contributing an event density to the posterior.
+Spells already in that state at entry are ineligible in both arms, including
+at $L=0$. They can contribute to forecasts of a different target.
 Each arm integrates other relevant future events under its own fitted
 transition rates. With $g_a=\partial R_a/\partial\theta$ a row gradient
 in all fitted parameters, the variance of $R_{\rm now}-R_{\rm defer}$ is

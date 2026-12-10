@@ -1,5 +1,5 @@
 {smcl}
-{* version 0.7.1, 10dec2026}{...}
+{* version 0.7.2, 10dec2026}{...}
 {title:toehaz}
 
 {pstd}
@@ -13,6 +13,7 @@ log likelihood, automatic gradient, and automatic Hessian.
 {cmd:toehaz} {it:time1 time2 [time3 ... timeK]} {ifin}{cmd:,}
 {cmd:failures(}{it:d1 d2 [d3 ... dK]}{cmd:)}
 [{cmd:id(}{it:spellid}{cmd:)} {cmd:subject(}{it:personid}{cmd:)}
+{cmd:entryactive}{it:j}{cmd:(}{it:indicator}{cmd:)}
 {cmd:x}{it:j}{cmd:(}{it:fvvarlist}{cmd:)}
 {cmd:duration}{it:j}{cmd:(}{it:numlist}{cmd:)}
 {cmd:durint}{it:j}{cmd:(}{it:fvvarlist}{cmd:)}
@@ -40,12 +41,39 @@ time variable in the same order. No equation-count option is required.
 
 {pstd}
 Supply one row per spell. Each time is elapsed time from a common spell origin
-to that process's first event or right censoring. All processes start at
-risk at time zero. Failures are coded 1 and censoring 0. {cmd:id()} checks
+to that process's first event or right censoring, or zero for a process
+already active at entry. By default all processes start at risk.
+Incident failures are coded 1. {cmd:id()} checks
 uniqueness in the estimation sample. Missing times, failure indicators,
 covariates, calendar origins, or specified IDs exclude that spell.
 A missing external trigger time means the trigger never occurred during the
 relevant follow-up. Supply complete external histories for that interpretation.
+
+{phang}
+{cmd:entryactive}{it:j}{cmd:(}{it:indicator}{cmd:)} identifies spells for
+which first event {it:j} is known to be active when observation begins.
+Supply a numeric 0/1 variable observed for every included spell.
+On flagged spells, both the duration and
+the failure indicator of equation {it:j} must be zero. The three possible
+records at time zero have the following meanings.
+
+{p 8 12 2}With entry flag 1 and failure 0, the source contributes exactly 1 for
+every frailty type. Its {cmd:@}{it:j} shift is available to every receiver
+from entry, including failures at zero. Its lag clock starts at zero;
+its fitted stops, bands, and interactions apply normally.{p_end}
+{p 8 12 2}With entry flag 0 and failure 1, the source contributes its incident
+event density at zero. Its shift follows the usual {cmd:ties()} ordering
+for other failures on that date.{p_end}
+{p 8 12 2}With entry flag 0 and failure 0, the source contributes 1 and supplies
+no shift. Ordinary censoring and {cmd:closed}{it:j} rules apply.{p_end}
+
+{pstd}
+Use the option separately for each applicable equation. A known entry
+state resolves that source's history for its receivers even when
+{cmd:closed}{it:j} is omitted. The model conditions on this state and
+uses the fitted mixing distribution at entry. Selection into the state
+before observation is outside the likelihood. Keep the indicator with
+the data when using saved estimates for postestimation.
 
 {pstd}
 When hazard 1 depends on event 2, monitoring of event 2 must cover hazard 1's
@@ -138,7 +166,7 @@ retained. A censoring at the last cut alone contributes no new period.
 {phang}
 {cmd:shift1()} and {cmd:shift2()} list the triggers entering the indicated
 hazard. Use {cmd:@1}, {cmd:@2}, and so on for a modeled process's
-observed failure. For example {cmd:shift3(@1 @2)} gives events 1 and 2
+observed failure or known active entry state. For example {cmd:shift3(@1 @2)} gives events 1 and 2
 separate effects on hazard 3. In a two-hazard model, {cmd:other} names
 the other process. A hazard cannot use its own event as a trigger.
 An external numeric variable gives elapsed time to a separately observed
@@ -397,6 +425,7 @@ used by each hazard.
 {cmd:e(shiftstops2)} record the corresponding options. Clustered fits
 return {cmd:e(clustvar)}, {cmd:e(N_clust)}, and the model-based covariance
 in {cmd:e(V_modelbased)}.
+{cmd:e(entryactive}{it:j}{cmd:)} records the entry-state indicator for equation {it:j}.
 {cmd:e(segments1)} and {cmd:e(segments2)} count the positive-length exposure
 intervals actually used. Setup searches each time grid for cuts inside each
 subject's risk window, merges coincident boundaries, and passes those
