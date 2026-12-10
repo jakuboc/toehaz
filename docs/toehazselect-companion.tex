@@ -8,7 +8,7 @@
 \title{Selecting the support of a timing-of-events model\\
 with \texttt{toehazselect}}
 \author{}
-\date{Technical companion to version 0.7.0\\9 December 2026}
+\date{Technical companion to version 0.7.1\\10 December 2026}
 
 \begin{document}
 \maketitle
@@ -20,7 +20,9 @@ How many of the eight does the sample support? The Stata command
 types, allowing probabilities to reach zero. It compares fitted supports and
 calls \texttt{toehaz} to estimate the selected model and its covariance matrix.
 This article derives the search objective, gives the selection and convergence
-rules, and illustrates their interpretation with the Rotterdam welfare spells and a five-type simulation.
+rules, and illustrates their interpretation with the Rotterdam welfare
+spells and a five-type simulation. A third example uses the selected
+model to compare two timings of an event.
 \end{abstract}
 
 \section{Joint types and the observed likelihood}
@@ -109,6 +111,22 @@ Numbered Stata \texttt{constraints()} on the structural equations apply
 throughout, including constraints linking different hazards. When there are
 no such restrictions, a hazard with a constant bit factors out and its
 pooled fit can be reused exactly.
+
+The option \texttt{shiftinteract}$j$\texttt{(}$p$ $q$\texttt{)} numbers two
+shifts in the order listed in \texttt{shift}$j$\texttt{()}. If
+$I_{ijp}(t)$ and $I_{ijq}(t)$ indicate their active windows, the extra
+term in $\log\theta^0_{ij}(t)$ is $\gamma_j I_{ijp}(t)I_{ijq}(t)$.
+The same regressor enters both the endpoint rate and accumulated exposure
+in equation~\eqref{eq:component}. Each main effect keeps its fitted stop
+and its own time since onset. The pooled fit checks exposure and failures
+in all four shift states and whether the overlap is collinear with other
+rate terms. Selecting additional latent types cannot identify a missing
+structural effect. If a restriction identifies the model, it applies in
+the pooled fit, every candidate and the final estimation. For example,
+\texttt{constraint define 71 [postjoint2]\_cons = 0} together with
+\texttt{constraints(71)} sets the overlap in equation 2 to its additive
+value. A prediction in a state absent from the sample then relies on that
+restriction.
 
 \begin{enumerate}
 \item Starting with one type, fit the distinct two-cell candidates. Pairs
@@ -219,6 +237,70 @@ calculation averages over 17,055 spells. At 21 days the selected fit
 gives 7.665 net first sanctions per 1,000 spells (SE 0.329), compared
 with 7.652 (SE 0.329) for the specified two-type fit. Both standard
 errors condition on their respective supports.
+
+\section{Prediction after a support search}
+\texttt{predict} and \texttt{toehazmargins} use the final
+\texttt{toehaz} parameters. Let $w_{im}(L^-)$ denote the posterior weight
+of a selected type immediately before landmark $L$. It is proportional to
+its selected share times the likelihood of the observed history through
+$L^-$, including relevant spells of the same person under
+\texttt{subject()}. Both intervention arms use these same weights. For
+arm $a$, let $F^a_{im}(h)$ be the target's cumulative incidence by elapsed
+horizon $h$ conditional on this history and type. Over the same $n$
+eligible spells and for reporting scale $c=\texttt{per()}$, the
+standardized risk is
+\[
+ R_a(h)=\frac{c}{n}\sum_{i=1}^{n}\sum_{m\in S}w_{im}(L^-)F^a_{im}(h).
+\]
+\texttt{intervene()} forces a modeled first event at $L$ in one arm and
+suppresses it through $h$ in the other. The forced occurrence activates
+its fitted shifts without contributing an event density to the posterior.
+Each arm integrates other relevant future events under its own fitted
+transition rates. With $g_a=\partial R_a/\partial\theta$ a row gradient
+in all fitted parameters, the variance of $R_{\rm now}-R_{\rm defer}$ is
+$(g_{\rm now}-g_{\rm defer})\widehat V(g_{\rm now}-g_{\rm defer})'$.
+The pointwise intervals use the final fit's covariance, including
+\texttt{vce(cluster group)} when specified. They condition on the
+standardization population, the selected cells and fixed gaps. Causal
+interpretation requires assumptions that justify applying the fitted
+intensities and latent distribution under both interventions.
+
+For a runnable illustration, use the customer data created by the packaged
+do-file. Times are in months. Dispatch (1) ends eligibility for invitation
+(3), while cancellation (2) remains possible. The durations already end
+at the appropriate failures, administrative censoring or closure.
+The search below allows two candidate types with common ordering across
+the three hazards.
+\begingroup\small
+\begin{verbatim}
+do toehaz_intervention_example.do
+
+toehazselect td tc ti, id(account) ///
+        failures(dispatched cancelled invited) ///
+        shift1(@3) shift2(@3 @1) shift3(none) ///
+        shiftinteract2(1 2) closed1 closed3 ties(3 1 2) ///
+        exclude(p100 p010 p110 p001 p101 p011) ///
+        starts(2) vce(cluster region) nolog
+
+predict double p_cancel, outcome(2) closeon(3=1) ///
+        landmark(2) horizon(8)
+toehazmargins, outcome(2) closeon(3=1) landmark(2) ///
+        horizons(3 8) per(100)
+
+toehazmargins, outcome(2) intervene(3) closeon(3=1) ///
+        landmark(2) horizons(3 8) per(100)
+\end{verbatim}
+\endgroup
+The first two predictions let invitations occur naturally while eligible
+and include events recorded at month 2 in the landmark history.
+\texttt{closeon(3=1)} applies on each future path as soon as dispatch
+occurs. The last call selects the 1,588 accounts still open, undispatched
+and uninvited immediately before month 2. Eight months later, the
+two-type model predicts 29.16 cancellations per 100 accounts under immediate
+invitation and 18.51 under deferral. The paired difference is 10.65 per
+100 (95\% cluster-based interval 8.49 to 12.81). Cancellation after
+dispatch counts in all three forecasts. These calls also apply after a fit
+with additive shifts.
 
 \section{A reproducible five-type example}
 \texttt{toehazselect\_example.do} simulates 1,000 accounts of

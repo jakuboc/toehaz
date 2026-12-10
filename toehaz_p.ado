@@ -1,11 +1,11 @@
-*! version 0.7.0 09dec2026
+*! version 0.7.1 10dec2026
 program define toehaz_p
         version 16.1
         syntax newvarname [if] [in], [OUTcome(integer 1) ///
                 HOrizon(string) STATistic(name) COMPOnent(name) ///
                 TRACK(numlist integer) RISK LANDmark(string) ///
                 COMPeting(numlist integer) PER(real 1) SCHEDuled ///
-                EXTENDCalendar EVENTStop(string)]
+                EXTENDCalendar EVENTStop(string) CLOSEOn(string)]
 
         if inlist("`typlist'", "byte", "int", "long") {
                 display as error "Store predictions as float or double."
@@ -32,7 +32,7 @@ program define toehaz_p
         marksample touse, novarlist
         tempvar prediction
         quietly generate double `prediction' = .
-        foreach opt in landmark competing track component eventstop {
+        foreach opt in landmark competing track component eventstop closeon {
                 if "``opt''" != "" {
                         local opts `opts' `opt'(``opt'')
                 }

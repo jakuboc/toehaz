@@ -1,10 +1,11 @@
-*! version 0.7.0 09dec2026
+*! version 0.7.1 10dec2026
 program define _toehaz_risk, rclass
         version 16.1
         syntax [if] [in], OUTcome(integer) HOrizons(numlist >=0 sort) ///
                 [LANDmark(string) COMPeting(numlist integer) ///
                 PER(real 1) Generate(varname) SCHEDuled EXTENDCalendar ///
                 EVENTStop(string) ATVar(varlist numeric) STATistic(name) ///
+                INTERvene(numlist integer min=1 max=1) CLOSEOn(string) ///
                 COMPOnent(name) TRACK(numlist integer) ///
                 ORIGinals(varlist numeric) CHECK(name) COVars(varlist numeric)]
         if !inlist("`e(cmd)'", "toehaz", "toehazselect") {
@@ -38,6 +39,7 @@ program define _toehaz_risk, rclass
                         "estimates, supply if to define the target population."
                 exit 2000
         }
+        local ties `e(ties)'
         local times `e(times)'
         local failures `e(failures)'
         if "`check'" == "" {
@@ -65,9 +67,16 @@ program define _toehaz_risk, rclass
         local protected `times' `failures' `origin' `landmark' `e(ties)'
         local protected `protected' `subject' `e(id)'
         forvalues j = 1/`k' {
+                if "`e(shiftinteract`j')'" != "" & ///
+                        "`e(shiftchecked)'" != "yes" {
+                        display as error "Refit this preview model to " ///
+                                "check support for its shift interaction."
+                        exit 498
+                }
                 local calref`j' = e(calref`j')
                 local calendarcuts`j' `e(calendarcuts`j')'
-                foreach opt in duration shift shiftstops shiftcuts closed {
+                foreach opt in duration shift shiftstops shiftcuts ///
+                        shiftinteract closed {
                         local `opt'`j' `e(`opt'`j')'
                 }
                 local protected `protected' `shift`j'' `shiftstops`j''
@@ -142,9 +151,15 @@ program define _toehaz_risk, rclass
         }
         quietly findfile toehaz_risk.py
         local engine `"`r(fn)'"'
+        quietly _toehaz_runtime `"`engine'"'
         python: _toehaz_run_risk()
         if `"`riskerror'"' != "" {
                 display as error `"`riskerror'"'
+                exit 498
+        }
+        if "`intervene'" != "" & ///
+                "`components'" != "force_now defer difference" {
+                display as error "Incompatible Python engine for intervene()."
                 exit 498
         }
         return local components "`components'"
@@ -179,9 +194,13 @@ def _toehaz_run_risk():
 
     sys.path.insert(0, str(Path(Macro.getLocal("engine")).parent))
     try:
-        from toehaz_risk import run
+        import toehaz_risk
 
-        run()
+        if getattr(toehaz_risk, "FORECAST_API", None) != 1:
+            raise ValueError(
+                "Load the ado and Python files from the same toehaz version."
+            )
+        toehaz_risk.run()
     except ValueError as exc:
         Macro.setLocal("riskerror", str(exc))
     finally:

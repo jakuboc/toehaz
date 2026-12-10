@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 0.7.0 09dec2026}{...}
+{* version 0.7.1, 10dec2026}{...}
 {title:toehaz}
 
 {pstd}
@@ -18,7 +18,8 @@ log likelihood, automatic gradient, and automatic Hessian.
 {cmd:durint}{it:j}{cmd:(}{it:fvvarlist}{cmd:)}
 {cmd:shift}{it:j}{cmd:(}{it:triggers}{cmd:)}
 {cmd:shiftcuts}{it:j}{cmd:(}{it:numlist}{cmd:)}
-{cmd:shiftstops}{it:j}{cmd:(}{it:stops}{cmd:)} {cmd:closed}{it:j}
+{cmd:shiftstops}{it:j}{cmd:(}{it:stops}{cmd:)}
+{cmd:shiftinteract}{it:j}{cmd:(}{it:p q}{cmd:)} {cmd:closed}{it:j}
 {cmd:origin(}{it:datevar}{cmd:)} {cmd:calendar(}{it:unit}{cmd:)}
 {cmd:calendarcuts(}{it:numlist}{cmd:)}
 {cmd:ties(}{it:order}{cmd:)} {cmd:frailty(}{it:model}{cmd:)}
@@ -156,6 +157,25 @@ one. Overlapping triggers multiply. Without cutpoints, one constant shift
 is estimated per trigger. {cmd:[post1_2_3]_cons} is the third band for the
 second listed trigger in hazard 1. Exponentiate a single coefficient for
 the hazard ratio relative to that trigger's pre-event period.
+
+{phang}
+{cmd:shiftinteract}{it:j}{cmd:(}{it:p q}{cmd:)} adds one constant to hazard
+{it:j}'s log rate while both selected shifts are active. Number the shifts
+from 1 in the order supplied to {cmd:shift}{it:j}{cmd:()}. For example,
+{cmd:shift1(@2 @3) shiftinteract1(1 2)} adds {cmd:[postjoint1]_cons}
+when both modeled events have occurred and both windows are open.
+Each main effect uses its own original start, elapsed-time band and stop.
+The interaction follows the fitted failure ordering on a tie and the
+ordinary stop and handoff rules. Omit the option for additive log shifts.
+One pair per outcome is supported. The fit checks exposure and failures
+in the four joint states and checks whether the overlap indicator duplicates
+a combination of other fitted rate terms. An unidentified free interaction
+requires more independent variation or an identifying constraint. For example,
+{cmd:constraint define 71 [postjoint1]_cons = 0} with {cmd:constraints(71)}
+fixes the first equation's interaction at its additive value. A forecast
+in an unobserved state then depends on that restriction. Refit interaction
+models saved by the earlier local preview before using postestimation.
+The same option applies to {help toehazselect} and to every frailty choice.
 
 {phang}
 {cmd:shiftstops1()} and {cmd:shiftstops2()} give one elapsed stop-time

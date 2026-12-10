@@ -1,4 +1,4 @@
-*! version 0.7.0 09dec2026
+*! version 0.7.1 10dec2026
 program define toehazselect, eclass
         version 16.1
         if replay() {
@@ -155,6 +155,7 @@ program define _toehazselect_fit, eclass
         }
         quietly findfile toehaz_select_setup.py
         local modulepath `"`r(fn)'"'
+        quietly _toehaz_runtime `"`modulepath'"'
         python: _toehazselect_search()
 
         local points : word count `cells'

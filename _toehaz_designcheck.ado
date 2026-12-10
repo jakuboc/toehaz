@@ -1,4 +1,4 @@
-*! version 0.7.0 09dec2026
+*! version 0.7.1 10dec2026
 program define _toehaz_designcheck, rclass
         version 16.1
         if !inlist("`e(cmd)'", "toehaz", "toehazselect") {
@@ -20,6 +20,7 @@ program define _toehaz_designcheck, rclass
         matrix `omit' = r(omit)
         quietly findfile toehaz_design.py
         local engine `"`r(fn)'"'
+        quietly _toehaz_runtime `"`engine'"'
         python: _toehaz_read_design()
         if `"`message'"' != "" {
                 display as error `"`message'"'

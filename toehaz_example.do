@@ -2,7 +2,7 @@
 Rotterdam, men's baseline in van der Klaauw and van Ours (2013), Table II.
 Article https://doi.org/10.1002/jae.1265
 Replication data https://doi.org/10.15456/jae.2022320.0731102574
-Requires toehaz 0.7.0 and mlad. Pass the archive CSV to run offline.
+Requires toehaz 0.7.0 or later and mlad. Pass the archive CSV to run offline.
 Pass select as the second argument to compare the nested supports by BIC.
 This do-file replaces the dataset in memory.
 

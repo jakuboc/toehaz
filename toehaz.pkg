@@ -1,8 +1,8 @@
 v 3
 d toehaz - Multivariate timing-of-events models with mlad and JAX
-d Version 0.7.0 (includes toehazselect and postestimation)
+d Version 0.7.1
 d Requires Stata 16.1 or later and mlad with a configured Python runtime.
-d Distribution-Date: 20261209
+d Distribution-Date: 20261210
 f toehaz.ado
 f toehaz_ll.py
 f toehaz_sparse.py
@@ -25,5 +25,7 @@ f toehazmargins.ado
 f toehazmargins.sthlp
 f toehaz_states.py
 f toehaz_states_example.do
+f _toehaz_runtime.ado
 f _toehaz_designcheck.ado
 f toehaz_design.py
+f toehaz_intervention_example.do

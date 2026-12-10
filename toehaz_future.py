@@ -20,6 +20,23 @@ def stop_links(text, k):
     return links
 
 
+def closure_links(text, k, causes):
+    """Map each permanently closing intermediate process to its blockers."""
+    result = {}
+    for pair in re.sub(r"\s*=\s*", "=", text.strip()).split():
+        match = re.fullmatch(r"(\d+)=(\d+)", pair)
+        if not match:
+            raise ValueError("Specify closeon(process=event ...).")
+        j, source = (int(value) - 1 for value in match.groups())
+        if not (0 <= j < k and 0 <= source < k) or j == source or j in causes:
+            raise ValueError(
+                "closeon() requires a nonterminal process and a "
+                "distinct modeled event."
+            )
+        result.setdefault(j, set()).add(source)
+    return result
+
+
 def forecast_equations(model):
     """Trace dependencies back from the target and competing hazards."""
     needed = np.zeros_like(model.failed)
@@ -51,11 +68,13 @@ def forecast_equations(model):
                 else:
                     # An unobserved endpoint of the prediction cannot trigger
                     # another transition before the prediction itself ends.
-                    opens = (start <= model.L) | (source not in model.causes)
+                    opens = (start <= model.cutoff) | (
+                        source not in model.causes
+                    )
                     opens &= ~model.closed[:, source]
                 active = needed[:, j] & opens & (stop > model.L)
                 for k in (source, stopper):
-                    if k is None or k in model.causes:
+                    if k is None or k in model.causes or k == model.policy:
                         continue
                     # A closed nonfailure is permanent once observed. An open
                     # process censored before the landmark has unknown history.
@@ -68,6 +87,19 @@ def forecast_equations(model):
                         )
                     pending[:, k] |= relevant
                     needed[:, k] |= relevant
+        for j, blockers in model.blockers.items():
+            for source in blockers:
+                if source == model.policy or source in model.causes:
+                    continue
+                relevant = needed[:, j] & ~(
+                    model.observed[:, source] | model.closed[:, source]
+                )
+                if np.any(relevant & (model.end[:, source] < model.L)):
+                    raise ValueError(
+                        "A required closure event has unknown history."
+                    )
+                pending[:, source] |= relevant
+                needed[:, source] |= relevant
         if np.array_equal(previous, needed):
             break
     return needed, pending
@@ -76,12 +108,20 @@ def forecast_equations(model):
 class Projection:
     """One subject's forecast clocks, all measured relative to the landmark."""
 
-    def __init__(self, m, row):
+    def __init__(self, m, row, force=False):
+        self.pairs = {}
         self.target, *self.competing = m.causes
         self.pending = list(np.flatnonzero(m.pending[row]))
         self.hazards = [
             j for j in m.causes if not m.closed[row, j]
         ] + self.pending
+        self.blockers = m.blockers
+        if force:
+            self.hazards = [
+                j
+                for j in self.hazards
+                if m.policy not in self.blockers.get(j, ())
+            ]
         self.blocks = {}
         self.triggers = {}
         self.boundaries = set()
@@ -97,6 +137,8 @@ class Projection:
                     blocks.append((cuts - offset, values))
                     self.boundaries.update(cuts - offset)
             self.blocks[j] = blocks
+            if m.pairs[j]:
+                self.pairs[j] = (*m.pairs[j], m.code[f"postjoint{j + 1}"])
             triggers = []
             for r, (source, starts, stops, cuts, values) in enumerate(
                 m.triggers[j]
@@ -107,6 +149,11 @@ class Projection:
                     start = np.inf
                 if stopper is not None and not m.observed[row, stopper]:
                     stop = np.inf
+                if m.policy is not None:
+                    if source == m.policy:
+                        start = 0.0 if force else np.inf
+                    if stopper == m.policy:
+                        stop = 0.0 if force else np.inf
                 if np.isfinite(start):
                     self.boundaries.update(start + cuts)
                 if np.isfinite(stop):
@@ -120,12 +167,19 @@ class Projection:
         codes = [
             v[np.searchsorted(c, t, side="right")] for c, v in self.blocks[j]
         ]
+        active = []
         for source, start, stopper, stop, cuts, values in self.triggers[j]:
             start = history.get(source, start)
-            if start <= t < history.get(stopper, stop):
+            on = start <= t < history.get(stopper, stop)
+            active.append(on)
+            if on:
                 codes.append(
                     values[np.searchsorted(start + cuts, t, side="right")]
                 )
+        if j in self.pairs:
+            a, b, joint = self.pairs[j]
+            if active[a] and active[b]:
+                codes.append(joint)
         return np.array([c for c in codes if c], dtype=int)
 
     def edges(self, lo, hi, history):
@@ -134,56 +188,85 @@ class Projection:
             edges.update(t + c for c in self.lags.get(k, ()))
         return [lo] + sorted(t for t in edges if lo < t < hi) + [hi]
 
-    def markov(self, lp, horizon, gradient):
-        # A transient state records which intermediate events have occurred.
-        count = 2 ** len(self.pending)
-        target = count
-        p = np.zeros(count + 1)
+    def eligible(self, j, history):
+        return j not in history and (
+            not self.blockers
+            or history.keys().isdisjoint(self.blockers.get(j, ()))
+        )
+
+    def markov_risks(self, lp, horizons, gradient):
+        """One forward trajectory and its cumulative-incidence adjoints."""
+        # Transient states encode completed intermediate events. The last
+        # state absorbs the target. Competing endpoints leave the system.
+        n = 2 ** len(self.pending)
+        histories = [
+            {j: 0.0 for k, j in enumerate(self.pending) if state & (1 << k)}
+            for state in range(n)
+        ]
+        requested = {h: i for i, h in enumerate(horizons)}
+        edges = sorted(requested.keys() | set(self.edges(0, horizons[-1], {})))
+        risks = np.zeros(len(horizons))
+        slopes = np.zeros((len(horizons), len(lp))) if gradient else None
+        p = np.zeros(n + 1)
         p[0] = 1.0
         saved = []
-        edges = self.edges(0.0, horizon, {})
         for lo, hi in zip(edges, edges[1:]):
             dt = hi - lo
-            Q = np.zeros((count + 1, count + 1))
+            matrix = np.zeros((n + 1, n + 1))
             records = []
-            for state in range(count):
-                history = {
-                    k: 0.0
-                    for i, k in enumerate(self.pending)
-                    if state & (1 << i)
-                }
+            for state, history in enumerate(histories):
                 for j in self.hazards:
-                    if j in history:
+                    if not self.eligible(j, history):
                         continue
                     codes = self.features(j, (lo + hi) / 2, history)
                     rate = np.exp(lp[codes].sum())
-                    dest = target if j == self.target else None
+                    dest = n if j == self.target else None
                     if j in self.pending:
                         dest = state | (1 << self.pending.index(j))
-                    Q[state, state] -= rate
+                    matrix[state, state] -= rate
                     if dest is not None:
-                        Q[state, dest] += rate
+                        matrix[state, dest] += rate
                     if gradient:
                         records.append((state, dest, codes, rate))
-            A = Q * dt
-            E = expm(A)
+            matrix *= dt
+            transition = expm(matrix)
             if gradient:
-                saved.append((A, E, dt, p, records))
-            p = p.dot(E)
-        g = np.zeros_like(lp)
+                saved.append((hi, matrix, transition, dt, p, records))
+            p = p @ transition
+            if hi in requested:
+                risks[requested[hi]] = p[n]
         if gradient:
-            v = np.eye(1, count + 1, target).ravel()
-            for A, E, dt, previous, records in reversed(saved):
-                adj = dt * expm_frechet(
-                    A.T, np.outer(previous, v), compute_expm=False
+            adjoints = np.zeros((len(horizons), n + 1))
+            basis = np.eye(n + 1)
+            first = len(horizons)
+            for interval in reversed(saved):
+                hi, matrix, transition, dt, previous, records = interval
+                if hi in requested:
+                    first = requested[hi]
+                    adjoints[first, n] = 1.0
+                active = adjoints[first:]
+                # When many horizons depend on this interval, differentiate
+                # each state once and combine by linearity of the Fréchet map.
+                use_basis = len(active) > n + 1
+                directions = basis if use_basis else active
+                local = (
+                    np.zeros((n + 1, len(lp))) if use_basis else slopes[first:]
                 )
-                for state, dest, codes, rate in records:
-                    g[codes] += rate * (
-                        (0.0 if dest is None else adj[state, dest])
-                        - adj[state, state]
+                for row, direction in zip(local, directions):
+                    adj = dt * expm_frechet(
+                        matrix.T,
+                        np.outer(previous, direction),
+                        compute_expm=False,
                     )
-                v = E.dot(v)
-        return p[target], g
+                    for state, dest, codes, rate in records:
+                        effect = -adj[state, state]
+                        if dest is not None:
+                            effect += adj[state, dest]
+                        row[codes] += rate * effect
+                if use_basis:
+                    slopes[first:] += active @ local
+                adjoints[first:] = active @ transition.T
+        return risks, slopes
 
     def timed(self, lp, horizon, gradient):
         # Condition on the next jump and carry its actual time into the child
@@ -194,7 +277,7 @@ class Projection:
             out = np.zeros(1 + size)
             survival = 1.0
             integrated_score = np.zeros(size)
-            hazards = [j for j in self.hazards if j not in history]
+            hazards = [j for j in self.hazards if self.eligible(j, history)]
             edges = self.edges(begin, horizon, history)
             for lo, hi in zip(edges, edges[1:]):
                 features = [
@@ -268,19 +351,120 @@ class Projection:
         return result[0], result[1:]
 
 
-def future_batch(model, ids, lp, gradient):
-    risk = np.empty((len(ids), len(model.grid), len(model.h)))
+def future_batch(model, ids, lp, gradient, force=False):
+    risk = np.zeros((len(ids), len(model.grid), len(model.h)))
     jac = np.zeros((*risk.shape, lp.shape[-1])) if gradient else None
+    horizons, inverse = np.unique(model.h, return_inverse=True)
+    if horizons[-1] == 0:
+        return risk, jac
     for i, row in enumerate(ids):
-        path = Projection(model, row)
-        method = path.timed if path.lags else path.markov
+        path = Projection(model, row, force)
+        if path.target not in path.hazards:
+            continue
         for c, b in enumerate(lp[i]):
-            for h, horizon in enumerate(model.h):
-                if horizon == 0 or path.target not in path.hazards:
-                    risk[i, c, h] = 0.0
-                    continue
-                value, slope = method(b, horizon, gradient)
-                risk[i, c, h] = value
+            if not path.lags:
+                values, slopes = path.markov_risks(b, horizons, gradient)
+                risk[i, c] = values[inverse]
                 if gradient:
-                    jac[i, c, h] = slope
+                    jac[i, c] = slopes[inverse]
+            else:
+                for k, horizon in enumerate(horizons):
+                    if horizon > 0:
+                        value, slope = path.timed(b, horizon, gradient)
+                        risk[i, c, inverse == k] = value
+                        if gradient:
+                            jac[i, c, inverse == k] = slope
     return risk, jac
+
+
+def paired_batch(model, ids, lp):
+    """Use one historical posterior and differentiate both prospective arms."""
+    now, dnow = future_batch(model, ids, lp, True, force=True)
+    defer, ddefer = future_batch(model, ids, lp, True)
+    risks = np.stack((now, defer, now - defer), axis=-1)
+    slopes = np.stack((dnow, ddefer, dnow - ddefer), axis=-2)
+    return risks.reshape(*risks.shape[:2], -1), slopes.reshape(
+        *slopes.shape[:2], -1, lp.shape[-1]
+    )
+
+
+class RiskBatches:
+    """Conditional risk curves for one prediction call and covariate profile."""
+
+    def __init__(self, model, gradient):
+        self.model = model
+        self.gradient = gradient
+        self.cache = {}
+        self.cache_bytes = 0
+        # Permanent modeled shifts depend only on which events have occurred.
+        # With a clock, external schedule or stop, integrate each spell.
+        self.stationary = all(
+            not len(model.duration[j][0])
+            and not len(model.calendar[j][0])
+            and all(
+                source is not None and len(cuts) == 1
+                for source, _, _, cuts, _ in model.triggers[j]
+            )
+            and not model.local(f"shiftstops{j + 1}")
+            for j in range(model.K)
+        )
+        self.batch_size = 64
+        if self.stationary:
+            outputs = len(model.h) * len(model.labels)
+            columns = 1 + model.layout.neq if gradient else 1
+            row_bytes = 8 * len(model.grid) * outputs * columns
+            # Bound a dense conditional Jacobian and its expanded copies.
+            limit = max(1, min(512, (8 * 1024**2) // row_bytes))
+            self.batch_size = 1 << (limit.bit_length() - 1)
+
+    def evaluate(self, ids, lp):
+        if self.model.policy is not None:
+            return paired_batch(self.model, ids, lp)
+        return future_batch(self.model, ids, lp, self.gradient)
+
+    def __call__(self, ids, lp):
+        if not self.stationary:
+            return self.evaluate(ids, lp)
+
+        # The key includes every type's rates and initial transition status.
+        # Historical posteriors and their derivatives stay spell-specific.
+        model = self.model
+        rows = np.column_stack(
+            (
+                lp.reshape(len(ids), -1),
+                model.observed[ids],
+                model.pending[ids],
+                model.closed[ids],
+            )
+        )
+        packed = np.dtype((np.void, rows.dtype.itemsize * rows.shape[1]))
+        unique, first, inverse = np.unique(
+            np.ascontiguousarray(rows).view(packed).ravel(),
+            return_index=True,
+            return_inverse=True,
+        )
+        keys = [row.tobytes() for row in unique]
+        curves = [self.cache.get(key) for key in keys]
+        missing = [i for i, curve in enumerate(curves) if curve is None]
+        if missing:
+            which = first[missing]
+            values, slopes = self.evaluate(ids[which], lp[which])
+            for i, index in enumerate(missing):
+                slope = slopes[i] if self.gradient else None
+                curves[index] = values[i], slope
+                key = keys[index]
+                size = len(key) + values[i].nbytes + 256
+                if slope is not None:
+                    size += slope.nbytes
+                if self.cache_bytes + size <= 8 * 1024**2:
+                    # Copies keep a single retained row from pinning its batch.
+                    self.cache[key] = (
+                        values[i].copy(),
+                        slope.copy() if self.gradient else None,
+                    )
+                    self.cache_bytes += size
+        risks = np.stack([curve[0] for curve in curves])[inverse]
+        jac = None
+        if self.gradient:
+            jac = np.stack([curve[1] for curve in curves])[inverse]
+        return risks, jac

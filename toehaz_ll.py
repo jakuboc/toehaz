@@ -81,7 +81,7 @@ def _risk_intervals(end, groups, stops=None):
     return owner, left, right - left
 
 
-def _prepare_equation(data, j):
+def _prepare_equation(data, j, overlap=None):
     """Prepare contributing intervals and one endpoint per row."""
     times = _vector(data, f"stop{j}")
     failure = _vector(data, f"fail{j}")
@@ -118,6 +118,17 @@ def _prepare_equation(data, j):
                 )
             limits[label] = np.where(np.isnan(until), np.inf, until)
         k += 1
+
+    if not groups:
+        # A constant hazard has one exposure per spell. The log scale also
+        # preserves finite exposures when a tiny duration offsets a high rate.
+        log_time = np.full(times.shape, -np.inf)
+        np.log(times, out=log_time, where=times > 0)
+        return {
+            "log_time": jnp.asarray(log_time),
+            "fail": jnp.asarray(failure),
+            "terms": jnp.empty(0),
+        }
 
     nterms = sum(grid.size for _, grid, _ in groups)
     widths, owners, interval_bands, endpoint_bands = [], [], [], []
@@ -167,6 +178,30 @@ def _prepare_equation(data, j):
     width = np.concatenate(widths)
     index = np.concatenate(interval_bands)
     endpoint = np.concatenate(endpoint_bands)
+    if f"pair{j}" in data:
+        # The existing band indices already encode stops and endpoint order.
+        pair = _vector(data, f"pair{j}").astype(int)
+        labels = [label for label, _, _ in groups]
+        a, b = (labels.index(f"trigger {position}") for position in pair)
+        nterms += 1
+
+        if overlap is not None:
+
+            def states(bands):
+                return (bands[:, a] != 0) + 2 * (bands[:, b] != 0)
+
+            exposure = np.bincount(states(index), minlength=4)
+            events = np.bincount(states(endpoint), failure, minlength=4)
+            if np.any((exposure == 0) | (events == 0)):
+                overlap.append((j, pair, exposure, events))
+
+        def add_overlap(bands):
+            active = (bands[:, a] != 0) & (bands[:, b] != 0)
+            return np.column_stack((bands, active.astype(np.int32) * nterms))
+
+        index = add_overlap(index)
+        endpoint = add_overlap(endpoint)
+
     if not int(data.get("evaluate", 0)):
         base = 0
         for g, (label, grid, _) in enumerate(groups):
@@ -209,16 +244,33 @@ def mlad_setup(data, progress=None):
         (j, name) for j, name in enumerate(_EQUATIONS, 1) if f"stop{j}" in data
     ]
     equations = {}
+    counts = []
+    overlap = []
+    pairs = []
+    validate = not int(data.get("evaluate", 0))
+    restricted = "overlaprestricted" in data
     if progress:
         progress(0, len(hazards))
     for completed, (j, name) in enumerate(hazards, 1):
-        equations[name] = _prepare_equation(data, j)
+        eq = _prepare_equation(data, j, overlap if validate else None)
+        if validate and f"pair{j}" in data:
+            pairs.append(completed - 1)
+        equations[name] = eq
+        counts.append(
+            np.count_nonzero(data[f"stop{j}"])
+            if "log_time" in eq
+            else eq["width"].size
+        )
         if progress:
             progress(completed, len(hazards))
+    if overlap and not restricted:
+        raise ValueError(overlap_error(overlap))
     support = data.get("supportbits")
     subject = data.get("subject")
     data.clear()
     data.update(equations)
+    if pairs:
+        data["check_interactions"] = pairs, restricted
     if subject is not None:
         _, first, owner = np.unique(
             np.asarray(subject).ravel(), return_index=True, return_inverse=True
@@ -227,17 +279,110 @@ def mlad_setup(data, progress=None):
         data["first_spell"] = jnp.asarray(first, dtype=jnp.int32)
     if support is not None and len(support) < 2 ** len(equations):
         data["supportbits"] = jnp.asarray(support, dtype=bool)
-    global segment_counts
-    segment_counts = tuple(eq["width"].size for eq in equations.values())
+    global segment_counts, overlap_checks, overlap_aliases
+    segment_counts = tuple(counts)
+    overlap_checks = overlap
+    overlap_aliases = None
 
 
 def _equations(data):
     return [data[name] for name in _EQUATIONS if name in data]
 
 
+def _state_recession(rows, exposed, failures):
+    """Can a state rate diverge along a flat or improving likelihood?"""
+    from scipy.optimize import linprog
+
+    # An increasing exposed rate has an exponential penalty. Failures
+    # exactly at cutpoints still contribute their endpoint log rates.
+    bounds = [(-1, 0 if observed else 1) for observed in exposed]
+    failures = np.asarray(failures)
+    direction = -failures[None, :] / max(1, max(failures))
+    for axis in np.eye(len(bounds)):
+        for sign in (-1, 1):
+            fit = linprog(
+                sign * axis,
+                A_ub=direction,
+                b_ub=[0],
+                A_eq=rows,
+                b_eq=np.zeros(len(rows)),
+                bounds=bounds,
+            )
+            if not fit.success:
+                raise ValueError("Could not check shift-state support.")
+            if fit.fun < -1e-8:
+                return True
+    return False
+
+
+def overlap_error(checks, stripes=(), restrictions=None):
+    """Check unidentified or separating directions in the four state rates."""
+    if not checks:
+        return ""
+    columns, exposed, failures, labels = [], [], [], []
+    for j, pair, counts, events in checks:
+        if restrictions is not None:
+            eq = np.array(stripes)
+            c = restrictions
+            base = c[:, eq == f"hazard{j}:_cons"].sum(axis=1)
+            joint = c[:, eq == f"postjoint{j}:_cons"].sum(axis=1)
+            a, b = (
+                c[:, np.char.startswith(eq, f"post{j}_{p}_")].sum(axis=1)
+                for p in pair
+            )
+            # The intercept changes all four states; each main effect
+            # changes its own two states equally across all duration bands.
+            directions = (base - a - b + joint, a - joint, b - joint, joint)
+        for state in np.flatnonzero((counts == 0) | (events == 0)):
+            labels.append(f"hazard {j} ({state % 2},{state // 2})")
+            exposed.append(counts[state] > 0)
+            failures.append(events[state])
+            if restrictions is not None:
+                columns.append(directions[state])
+    if columns:
+        rows = np.column_stack(columns)
+        scale = np.max(np.abs(rows), axis=1)
+        rows = rows[scale > 0] / scale[scale > 0, None]
+        if len(rows) and np.linalg.matrix_rank(rows) == len(columns):
+            return ""
+        if len(rows) and (any(exposed) or any(failures)):
+            if not _state_recession(rows, exposed, failures):
+                return ""
+    return (
+        "Insufficient exposure or failures to estimate the interacting "
+        "shift states: " + ", ".join(labels) + ". Remove the interaction "
+        "or supply identifying constraints."
+    )
+
+
+def check_stata_interactions():
+    """Apply the fitted Stata constraints to the original rate design."""
+    from sfi import Macro, Matrix
+
+    from toehaz_design import unresolved_interaction
+
+    stripes = Macro.getLocal("stripe").split()[:-1]
+    c = np.asarray(Matrix.get(Macro.getLocal("restrictions")))[:, :-1]
+    error = overlap_error(overlap_checks, stripes, c)
+    if not error and overlap_aliases is not None:
+        omit = np.asarray(Matrix.get(Macro.getLocal("omitted")), dtype=bool)[0]
+        if unresolved_interaction(overlap_aliases, c[:, ~omit]):
+            error = (
+                "The constraints leave the shift interaction collinear with "
+                "other fitted log-rate terms."
+            )
+    Macro.setLocal("support_error", error)
+
+
 def mlad_setup_design(data, X):
     """Cache time effects shared by intervals with the same expanded design."""
     equations = _equations(data)
+    if "check_interactions" in data:
+        from toehaz_design import interaction_aliases
+
+        global overlap_aliases
+        pairs, restricted = data.pop("check_interactions")
+        overlap_aliases = interaction_aliases(equations, X, pairs, restricted)
     first_time_design = len(equations) + 1
     for j, eq in enumerate(equations, 1):
         if eq["terms"].size and eq["width"].size:
@@ -334,6 +479,9 @@ def _cell_hazard(xb, eq, multipliers, slopes, cell_integral=None):
 
 
 def _hazard(xb, beta, design, eq, cell_integral=None):
+    if "log_time" in eq:
+        return eq["fail"] * xb, jnp.exp(xb + eq["log_time"])
+
     # Each time equation ends with its intercept. Duration equations may
     # also carry slopes, with exactly the same design in each later band.
     multipliers = jnp.stack(

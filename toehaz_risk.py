@@ -13,6 +13,8 @@ from toehaz_design import validate_design
 
 jax.config.update("jax_enable_x64", True)
 
+FORECAST_API = 1
+
 
 @jax.tree_util.register_pytree_node_class
 class RiskLayout(NamedTuple):
@@ -92,8 +94,8 @@ def landmark_parameters(b, inputs, layout):
     return linear, rates, shifts, weights
 
 
-def cumulative_risk(b, inputs, layout):
-    """First-event probability when the future hazard schedule is known."""
+def cumulative_risk(b, inputs, layout, survival=False):
+    """First-event probability or survival under a known hazard schedule."""
     _, rates, shifts, weights = landmark_parameters(b, inputs, layout)
     _, _, _, future_dt, _, horizon_mask = inputs[:6]
     causes = layout[-1]
@@ -109,6 +111,10 @@ def cumulative_risk(b, inputs, layout):
     interval = (
         jnp.where(any_open, jnp.exp(total_log), 0.0) * future_dt[:, :, None]
     )
+    if survival:
+        # Accumulate log survival directly to retain very small tail values.
+        cumulative = jnp.einsum("ntc,nth->nhc", interval, horizon_mask)
+        return (weights[:, None, :] * jnp.exp(-cumulative)).sum(axis=2)
     survival = jnp.exp(
         -jnp.concatenate(
             (
@@ -182,6 +188,20 @@ class RiskDesign:
             if local("origin")
             else np.zeros_like(self.L)
         )
+        policy = local("intervene")
+        self.policy = int(policy) - 1 if policy else None
+        self.left = self.policy is not None or bool(local("lefthistory"))
+        self.cutoff = np.nextafter(self.L, -np.inf) if self.left else self.L
+        from toehaz_future import closure_links
+
+        endpoints = () if self.stat == "posterior" else self.causes
+        self.blockers = closure_links(local("closeon"), self.K, endpoints)
+        if self.policy is not None and (
+            self.policy in self.causes or not 0 <= self.policy < self.K
+        ):
+            raise ValueError(
+                "intervene() must select a nonterminal modeled event."
+            )
         self.eq = local("equations").split()
         variables = local("design").split()
         blocks = list(
@@ -260,6 +280,8 @@ class RiskDesign:
             ]
             if local("frailty") == "none":
                 labels = ["pooled"]
+        if self.policy is not None:
+            labels = ["force_now", "defer", "difference"]
         component = local("component")
         if component and component not in labels:
             raise ValueError(
@@ -282,6 +304,7 @@ class RiskDesign:
 
         self.stop_links = stop_links(local("eventstop"), self.K)
         self.stop_sources = []
+        self.pairs = []
         for j in range(self.K):
             self.add_equation(j)
         fitted_stops = {
@@ -301,18 +324,54 @@ class RiskDesign:
         closed = np.array(
             [bool(local(f"closed{j + 1}")) for j in range(self.K)]
         )
-        self.closed = closed & (self.D == 0) & (self.T <= self.L[:, None])
+        self.closed = closed & (self.D == 0) & (self.T <= self.cutoff[:, None])
         self.failed = (self.D == 1) & (self.end == self.T)
+        self.observed = (self.D == 1) & (self.T <= self.cutoff[:, None])
+        for j, blockers in self.blockers.items():
+            for k in blockers:
+                # The blocker establishes nonoccurrence only if the
+                # recipient's history was observed through that date.
+                self.closed[:, j] |= (
+                    self.observed[:, k]
+                    & ~self.observed[:, j]
+                    & (self.end[:, j] >= self.T[:, k])
+                )
+
         for j in [] if self.stat == "posterior" else self.causes:
             good &= ((self.end[:, j] >= self.L) | self.closed[:, j]) & ~(
-                self.failed[:, j] & (self.end[:, j] <= self.L)
+                self.failed[:, j] & (self.end[:, j] <= self.cutoff)
             )
+        if self.policy is not None:
+            for k in self.blockers.get(self.policy, ()):
+                good &= (
+                    (self.end[:, k] >= self.L) | self.closed[:, k]
+                ) & ~self.observed[:, k]
+            for j in [self.policy, self.causes[0]]:
+                good &= (self.end[:, j] >= self.L) & ~self.observed[:, j]
+
+        self.history = np.minimum(self.end, self.L[:, None])
+        for j, blockers in self.blockers.items():
+            for k in blockers:
+                # Only eligible spells and their contributing histories can
+                # affect the forecast. Validate up to the landmark.
+                happened = good & self.observed[:, k]
+                if np.any(happened & (self.history[:, j] > self.T[:, k])):
+                    raise ValueError(
+                        "Observed follow-up extends beyond the "
+                        "declared closure."
+                    )
+                tied = (
+                    happened
+                    & self.failed[:, j]
+                    & (self.T[:, j] == self.T[:, k])
+                )
+                if np.any(tied):
+                    self.check_order(j, k, tied)
+
         self.keep = np.flatnonzero(good)
         if not len(self.keep) and not local("generate"):
             raise ValueError("No complete subjects at risk at the landmark.")
-        self.history = np.minimum(self.end, self.L[:, None])
-        self.events = self.failed & (self.end <= self.L[:, None])
-        self.observed = (self.D == 1) & (self.T <= self.L[:, None])
+        self.events = self.failed & (self.end <= self.cutoff[:, None])
         if not pooled and np.any((self.observed & ~self.events)[self.keep]):
             raise ValueError(
                 "A pre-landmark failure follows loss of its modeled hazard "
@@ -323,6 +382,35 @@ class RiskDesign:
 
         self.needed, self.pending = forecast_equations(self)
         self.validate_future()
+
+    def check_order(self, process, blocker, tied):
+        """Resolve same-day failures using the fitted ordering."""
+        order = self.local("ties").split()
+        if self.K == 2 and len(order) == 1:
+            if order[0] in ("first", "second"):
+                first = 1 if order[0] == "first" else 2
+            else:
+                first = self.column(order[0])[tied]
+            ranks = [first, 3 - first]
+        elif len(order) == self.K and all(v.isdigit() for v in order):
+            ranks = [order.index(str(j + 1)) + 1 for j in range(self.K)]
+        elif len(order) == self.K:
+            ranks = [self.column(v)[tied] for v in order]
+        else:
+            raise ValueError(
+                "Tied historical closure events require ties() in the fit."
+            )
+        a, b = ranks[process], ranks[blocker]
+        if not np.all(
+            (a >= 1)
+            & (b <= self.K)
+            & (a < b)
+            & (a == np.floor(a))
+            & (b == np.floor(b))
+        ):
+            raise ValueError(
+                "The fitted ordering places a failure at or after its closure."
+            )
 
     def add_equation(self, j):
         loc = self.local
@@ -396,6 +484,8 @@ class RiskDesign:
                         "extendcalendar."
                     )
                 self.calrange.append(bounds)
+        pair = [int(v) - 1 for v in loc(f"shiftinteract{h}").split()]
+        self.pairs.append(tuple(pair) if pair else None)
         triggers = []
         stop_sources = []
         lag = np.r_[0.0, np.fromstring(loc(f"shiftcuts{h}"), sep=" ")]
@@ -430,11 +520,11 @@ class RiskDesign:
                 # Check that the modeled stop agrees with observed exposure.
                 event = np.where(
                     (self.D[:, stop_source] == 1)
-                    & (self.T[:, stop_source] <= self.L),
+                    & (self.T[:, stop_source] <= self.cutoff),
                     self.T[:, stop_source],
                     np.inf,
                 )
-                observed_until = np.minimum(self.L, self.end[:, j])
+                observed_until = np.minimum(self.cutoff, self.end[:, j])
                 past = np.isfinite(start) & (start <= observed_until)
                 # Compare the exposed history and its status at the landmark.
                 end1 = np.maximum(start, np.minimum(stop, observed_until))
@@ -450,7 +540,7 @@ class RiskDesign:
                 stop = event
             stop_sources.append(stop_source)
             known_start = (
-                np.isfinite(start) if source is None else start <= self.L
+                np.isfinite(start) if source is None else start <= self.cutoff
             )
             if stop_source is None and np.any(known_start & (stop < start)):
                 raise ValueError("A trigger stop precedes its start.")
@@ -489,6 +579,22 @@ class RiskDesign:
             relevant = self.needed[ids, j]
             for r, (source, start, stop, _, _) in enumerate(self.triggers[j]):
                 s, e = start[ids], stop[ids]
+                if self.policy is not None and np.any(relevant):
+                    stops = self.local(f"shiftstops{j + 1}").split()
+                    external_stop = (
+                        stops
+                        and stops[r] != "."
+                        and self.stop_sources[j][r] is None
+                    )
+                    if (source is None or external_stop) and not self.local(
+                        "scheduled"
+                    ):
+                        raise ValueError(
+                            "Use equation links and eventstop() for modeled "
+                            "dates. External schedules in a paired forecast "
+                            "require scheduled."
+                        )
+
                 if (
                     not self.local("scheduled")
                     and source is None
@@ -562,7 +668,7 @@ class RiskDesign:
         t = edges[:, :-1]
         dt = np.diff(edges, axis=1)
         index = []
-        for base, blocks in groups:
+        for j, (base, blocks) in enumerate(groups):
             components = [np.full(t.shape, base, np.int32)]
             for offset, cuts, values, stop in blocks:
                 # A cut starts the next band on the elapsed-time clock.
@@ -570,6 +676,15 @@ class RiskDesign:
                 if stop is not None:
                     band = np.where(t >= stop, 0, band)
                 components.append(np.asarray(values, np.int32)[band])
+            if self.pairs[j]:
+                a, b = self.pairs[j]
+                start = len(components) - len(self.triggers[j])
+                active = (components[start + a] != 0) & (
+                    components[start + b] != 0
+                )
+                components.append(
+                    active.astype(np.int32) * self.code[f"postjoint{j + 1}"]
+                )
             index.append(tuple(components))
         inputs = (
             self.X[ids],
@@ -653,6 +768,8 @@ def attach_history(model, rows, person, origins, read, spec=None):
 
     options = {
         "statistic": "posterior",
+        "intervene": "",
+        "lefthistory": "left" if model.left else "",
         "horizons": "0",
         "start": "",
         "design": model.local("historydesign"),
@@ -702,15 +819,17 @@ def forecast_sum(beta, batch, prob, slope, layout, baseline):
     return jnp.einsum("ic,ich->h", w, prob + increment)
 
 
-def _totals_and_aux(beta, inputs, layout):
-    values = cumulative_risk(beta, inputs, layout).sum(axis=0)
+def _totals_and_aux(beta, inputs, layout, survival=False):
+    values = cumulative_risk(beta, inputs, layout, survival).sum(axis=0)
     return values, values
 
 
 # Profiles share compiled functions. Coefficients, indices, and observations
 # are run-time arguments, including when another fit has the same shapes.
-_forward = jax.jit(cumulative_risk)
-_gradient = jax.jit(jax.jacrev(_totals_and_aux, has_aux=True))
+_forward = jax.jit(cumulative_risk, static_argnames=("survival",))
+_gradient = jax.jit(
+    jax.jacrev(_totals_and_aux, has_aux=True), static_argnames=("survival",)
+)
 _parameters = jax.jit(forecast_parameters)
 _derivatives = jax.jit(jax.jacrev(forecast_sum))
 
@@ -745,36 +864,46 @@ def run():
     totals = np.zeros(len(model.h) * width)
     jac = np.zeros((len(totals), len(b)))
     Macro.setLocal("components", " ".join(model.labels))
-    from toehaz_future import future_batch
+    from toehaz_future import RiskBatches
 
     dynamic = model.keep[model.pending[model.keep].any(axis=1)]
     fixed = model.keep[~model.pending[model.keep].any(axis=1)]
-    if model.stat != "risk":
+    survival = model.stat == "survival"
+    if model.stat not in {"risk", "survival"} or model.policy is not None:
         dynamic = model.keep
         fixed = np.array([], dtype=int)
     for i in range(0, len(fixed), 256):
         ids = fixed[i : i + 256]
         batch = model.batch(ids)
         if loc("generate"):
-            risk = np.asarray(_forward(b, batch, model.layout))[:, 0]
+            risk = np.asarray(
+                _forward(b, batch, model.layout, survival=survival)
+            )[:, 0]
             if not np.isfinite(risk).all():
                 raise ValueError("Nonfinite cumulative risk.")
             Data.store(
                 loc("generate"), rows[ids].tolist(), (scale * risk).tolist()
             )
         else:
-            J, values = _gradient(b, batch, model.layout)
+            J, values = _gradient(b, batch, model.layout, survival=survival)
             totals += np.asarray(values)
             jac += np.asarray(J)
     if len(dynamic):
         # The numerical integration computes the derivative of each type's
         # conditional probability w.r.t. its equation log rates. Pull these
         # derivatives and the posterior derivatives back to Stata coefficients.
-        for i in range(0, len(dynamic), 64):
-            ids = dynamic[i : i + 64]
+        curves = None
+        batch_size = 64
+        if model.stat == "risk":
+            curves = RiskBatches(model, not loc("generate"))
+            batch_size = curves.batch_size
+        for i in range(0, len(dynamic), batch_size):
+            ids = dynamic[i : i + batch_size]
             batch = model.batch(ids)
             lp, weights = _parameters(b, batch, model.layout, model.baseline)
-            if model.stat == "posterior":
+            if curves is not None:
+                prob, slope = curves(ids, np.asarray(lp))
+            elif model.stat == "posterior":
                 prob = np.broadcast_to(
                     np.eye(len(model.grid))[:, model.components],
                     (len(ids), len(model.grid), len(model.labels)),
@@ -783,10 +912,6 @@ def run():
                     None
                     if loc("generate")
                     else np.zeros((*prob.shape, lp.shape[-1]))
-                )
-            elif model.stat == "risk":
-                prob, slope = future_batch(
-                    model, ids, np.asarray(lp), not loc("generate")
                 )
             else:
                 from toehaz_states import state_batch

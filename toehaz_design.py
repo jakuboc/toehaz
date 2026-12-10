@@ -1,4 +1,4 @@
-"""Covariate support for predictions from fitted Stata equations."""
+"""Covariate and shift-interaction support for fitted Stata equations."""
 
 import json
 import re
@@ -157,3 +157,122 @@ def from_stata():
     )
     Macro.setLocal("metadata", json.dumps(spec, separators=(",", ":")))
     Macro.setLocal("variables", " ".join(spec["variables"]))
+
+
+def _rate_nullspace(eq, blocks, joint_only):
+    """Null directions of the interval log rates, using bounded-size QR."""
+    from scipy.linalg import null_space
+
+    offsets = np.r_[0, np.cumsum([v.shape[1] for v in blocks])]
+    p = int(offsets[-1])
+    if "log_time" in eq:
+        owner = np.flatnonzero(np.isfinite(np.asarray(eq["log_time"])))
+        bands = np.empty((len(owner), 0), dtype=int)
+    else:
+        owner = np.asarray(eq["owner"])
+        bands = np.asarray(eq["segment"])
+    blocks = [np.asarray(v) for v in blocks]
+
+    def design(ids):
+        spells, terms = owner[ids], bands[ids]
+        x = np.zeros((len(spells), p))
+        x[:, : offsets[1]] = blocks[0][spells]
+        for band in terms.T:
+            for k in np.unique(band):
+                if k:
+                    active = band == k
+                    x[active, offsets[k] : offsets[k + 1]] = blocks[k][
+                        spells[active]
+                    ]
+        return x
+
+    def basis(r):
+        scale = np.linalg.norm(r, axis=0)
+        scale[scale == 0] = 1
+        null = null_space(r / scale, rcond=1e-11)
+        null[np.abs(null) < 1e-12] = 0
+        if joint_only and not np.any(np.abs(null[-1]) > 1e-9):
+            return np.empty((p, 0))
+        return null / scale[:, None]
+
+    # Independence on a subset proves independence in the complete design.
+    # Most requests only need this short, spread-out sample of intervals.
+    batch = max(512, 2 * p)
+    n = len(owner)
+    if n > batch:
+        probe = np.linspace(0, n - 1, num=batch, dtype=int)
+        r = np.linalg.qr(design(probe), mode="r")
+        if not basis(r).shape[1]:
+            return np.empty((p, 0))
+    r = np.empty((0, p))
+    batch = max(4096, batch)
+    for first in range(0, n, batch):
+        x = design(slice(first, first + batch))
+        r = np.linalg.qr(np.vstack((r, x)), mode="r")
+    return basis(r)
+
+
+def interaction_aliases(equations, design, pairs, restricted):
+    """Find structural aliases involving a fitted interaction coefficient."""
+    k = len(equations)
+    start = k
+    layouts = []
+    for j, eq in enumerate(equations):
+        end = start + eq["terms"].size
+        layouts.append([j, *range(start, end)])
+        start = end
+    widths = [v.shape[1] for v in design[1 : start + 1]]
+    slots = np.split(np.arange(sum(widths)), np.cumsum(widths)[:-1])
+    bases, joint = {}, []
+    for j in pairs:
+        blocks = layouts[j]
+        basis = _rate_nullspace(
+            equations[j], [design[i + 1] for i in blocks], True
+        )
+        if basis.shape[1]:
+            if not restricted:
+                raise ValueError(
+                    f"The shift interaction in hazard {j + 1} is collinear "
+                    "with other fitted log-rate terms. Remove the interaction "
+                    "or supply identifying constraints."
+                )
+            bases[j] = basis
+            joint.append(slots[blocks[-1]][-1])
+    if not joint:
+        return None
+
+    # Restrictions can link otherwise unidentified directions across hazards.
+    # Only a deficient, constrained fit needs the other hazards' null spaces.
+    columns = []
+    for j, blocks in enumerate(layouts):
+        basis = bases.get(j)
+        if basis is None:
+            basis = _rate_nullspace(
+                equations[j], [design[i + 1] for i in blocks], False
+            )
+        if basis.shape[1]:
+            indices = np.concatenate([slots[i] for i in blocks])
+            span = np.zeros((sum(widths), basis.shape[1]))
+            span[indices] = basis
+            columns.append(span)
+    return joint, np.column_stack(columns)
+
+
+def unresolved_interaction(aliases, constraints):
+    """Does an allowed null direction change an interaction coefficient?"""
+    from scipy.linalg import null_space
+
+    joint, basis = aliases
+    c = constraints[:, : len(basis)]
+    dot = c @ basis
+    # Ignore machine-roundoff violations of a restriction already satisfied
+    # identically along all null directions.
+    error = 1e-10 * np.abs(c) @ np.abs(basis)
+    dot[np.abs(dot) <= error] = 0
+    scale = np.linalg.norm(dot, axis=1)
+    surviving = null_space(
+        dot[scale > 0] / scale[scale > 0, None], rcond=1e-10
+    )
+    effects = basis[joint]
+    tolerance = 1e-9 * np.linalg.norm(effects, axis=1, keepdims=True)
+    return np.any(np.abs(effects @ surviving) > tolerance)

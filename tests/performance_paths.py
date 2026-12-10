@@ -99,6 +99,32 @@ def interaction_fixture(continuous=False):
 
 
 class PerformancePathsTest(unittest.TestCase):
+    def test_constant_hazard_exposure_and_derivatives(self):
+        time = np.array([4.0, 0.0, 1e-300, 1e300, 2.0])
+        fail = np.array([1.0, 1.0, 0.0, 0.0, 1.0])
+        b = jnp.array([-2.0, 1200.0, 750.0, -750.0, 0.3])
+        data = {"stop1": time, "fail1": fail}
+        model.mlad_setup(data)
+        self.assertEqual(model.segment_counts, (4,))
+        self.assertNotIn("owner", data["first"])
+
+        def contributions(x):
+            events, exposure = model._hazard(x, [], [], data["first"])
+            return events - exposure
+
+        positive = time > 0
+        exposure = np.zeros_like(time)
+        exposure[positive] = np.exp(
+            np.asarray(b)[positive] + np.log(time[positive])
+        )
+
+        def total(x):
+            return contributions(x).sum()
+
+        np.testing.assert_allclose(contributions(b), fail * b - exposure)
+        np.testing.assert_allclose(jax.grad(total)(b), fail - exposure)
+        np.testing.assert_allclose(jax.hessian(total)(b), -np.diag(exposure))
+
     def test_cells_in_both_hazards(self):
         raw, X, wt, common = interaction_fixture()
         raw, cells = geometries(raw, X)

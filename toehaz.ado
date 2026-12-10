@@ -1,4 +1,4 @@
-*! version 0.7.0 09dec2026
+*! version 0.7.1 10dec2026
 program define toehaz, eclass
         version 16.1
 
@@ -21,7 +21,8 @@ program define toehaz, eclass
                         DURation`j'(numlist ascending >0) ///
                         DURINT`j'(varlist fv numeric) SHIFT`j'(string) ///
                         SHIFTCuts`j'(numlist ascending >0) ///
-                        SHIFTSTOPS`j'(string) CLOSED`j'
+                        SHIFTSTOPS`j'(string) CLOSED`j' ///
+                        SHIFTINTERact`j'(numlist integer >0 min=2 max=2)
         }
         syntax varlist(min=2 max=5 numeric) [if] [in], ///
                 FAILures(varlist min=`hazards' max=`hazards' numeric) ///
@@ -483,6 +484,20 @@ program define toehaz, eclass
                                 local eqs `eqs' (post`j'_`number'_`k':)
                         }
                 }
+                if "`shiftinteract`j''" != "" {
+                        gettoken left right : shiftinteract`j'
+                        if max(`left', `right') > `number' | `left' == `right' {
+                                display as error "Invalid trigger pair in " ///
+                                        "shiftinteract`j'()."
+                                exit 198
+                        }
+                        tempname pair
+                        matrix `pair' = (`left', `right')
+                        local mats `mats' `pair'
+                        local mkeys `mkeys' pair`j'
+                        local interaction 1
+                        local eqs `eqs' (postjoint`j':)
+                }
                 foreach grid in duration calcuts shiftcuts {
                         if "``grid'`j''" == "" {
                                 continue
@@ -525,6 +540,12 @@ program define toehaz, eclass
                         }
                 }
         }
+        if "`interaction'" != "" & "`constraints'" != "" {
+                tempname restricted
+                matrix `restricted' = (1)
+                local mats `mats' `restricted'
+                local mkeys `mkeys' overlaprestricted
+        }
         if "`mats'" != "" {
                 local matopt matrices(`mats') matnames(`mkeys')
         }
@@ -549,6 +570,7 @@ program define toehaz, eclass
                         mixnames(`mixnames')
         }
 
+        quietly _toehaz_runtime `"`llpath'"'
         * Make modules discoverable when using a checkout via adopath.
         python: import os
         python: import sys
@@ -597,11 +619,15 @@ program define toehaz, eclass
                 exit `rc'
         }
 
+        if "`interaction'" != "" {
+                ereturn local shiftchecked "yes"
+        }
         forvalues j = 1/`hazards' {
                 ereturn scalar events`j' = `events`j''
                 ereturn scalar shortened`j' = `trimmed`j''
                 ereturn local duration`j' "`duration`j''"
                 ereturn local durint`j' "`durint`j''"
+                ereturn local shiftinteract`j' "`shiftinteract`j''"
                 ereturn local shiftstops`j' "`shiftstops`j''"
                 ereturn local shift`j' "`shift`j''"
                 ereturn local shiftcuts`j' "`shiftcuts`j''"
@@ -875,6 +901,23 @@ program define _toehaz_run, eclass
         }
         quietly estimates restore `best'
         python: import toehaz_ll
+        if strpos(" `matnames' ", " overlaprestricted ") {
+                python: Macro.setLocal("incomplete", ///
+                        str(int(bool(toehaz_ll.overlap_checks) or ///
+                        toehaz_ll.overlap_aliases is not None)))
+                if `incomplete' {
+                        tempname restrictions omitted
+                        matrix `restrictions' = e(Cns)
+                        local stripe : colfullnames `restrictions'
+                        quietly _ms_omit_info e(b)
+                        matrix `omitted' = r(omit)
+                        python: toehaz_ll.check_stata_interactions()
+                        if "`support_error'" != "" {
+                                display as error "`support_error'"
+                                exit 459
+                        }
+                }
+        }
         python: Macro.setLocal("counts", ///
                 " ".join(map(str, toehaz_ll.segment_counts)))
         forvalues j = 1/`hazards' {

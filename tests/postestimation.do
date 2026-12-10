@@ -1,4 +1,4 @@
-* Run after installing toehaz 0.7.0, or with the checkout first on adopath.
+* Run after installing toehaz, or with the checkout first on adopath.
 version 16.1
 clear
 set obs 160

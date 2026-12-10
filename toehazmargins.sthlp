@@ -1,5 +1,5 @@
 {smcl}
-{* version 0.7.0, 09dec2026}{...}
+{* version 0.7.1, 10dec2026}{...}
 {title:Predictions and standardized comparisons after toehaz and toehazselect}
 
 {pstd}
@@ -8,11 +8,13 @@
 {cmd:statistic(}{it:name}{cmd:)} {cmd:component(}{it:label}{cmd:)}
 {cmd:track(}{it:equations}{cmd:)} {cmd:landmark(}{it:time or variable}{cmd:)}
 {cmd:competing(}{it:equations}{cmd:)} {cmd:per(}{it:#}{cmd:)}
-{cmd:eventstop(}{it:stopvar=# ...}{cmd:)} {cmd:scheduled} {cmd:extendcalendar}]
+{cmd:eventstop(}{it:stopvar=# ...}{cmd:)} {cmd:closeon(}{it:process=event ...}{cmd:)}
+{cmd:scheduled} {cmd:extendcalendar}]
 
 {pstd}
 {cmd:toehazmargins} {ifin}{cmd:,} [{cmd:horizons(}{it:numlist}{cmd:)}
 {it:prediction options} {cmd:at(}{it:var1 = (numlist) var2 = (numlist) ...}{cmd:)}
+{cmd:intervene(}{it:j}{cmd:)}
 {cmd:over(}{it:numeric group variable}{cmd:)}
 {cmd:contrast(difference}|{cmd:ratio)} {cmd:level(}{it:#}{cmd:)}
 {cmd:plot} {cmd:saving(}{it:filename}[{cmd:, replace}]{cmd:)}]
@@ -28,10 +30,12 @@ For instance, {cmd:per(1000)} expresses a cumulative incidence as first events
 per 1,000 subjects over the specified window.
 
 {pstd}
-For fits made with version 0.7.0, use {cmd:predict} directly. A fit saved
+For fits made with version 0.7.0 or later, use {cmd:predict} directly. A fit saved
 with public {cmd:toehaz} 0.6.1 retains its earlier prediction dispatch.
 Use {cmd:toehaz_p double newvar, ...} for those estimates. Refitting with
-version 0.7.0 also saves the information needed to check new covariate profiles.
+version 0.7.0 or later also saves the information needed to check new
+covariate profiles. For models with {cmd:shiftinteract#()} saved by the
+earlier local preview, refit to verify identification of the overlap effect.
 
 {title:Predictions with repeat spells}
 
@@ -41,8 +45,9 @@ Supply {cmd:origin()} when fitting to align spell clocks. For a target spell
 beginning at a with elapsed landmark L, the posterior uses each related
 spell in memory through calendar time a + L. Completed spells contribute
 their effective endpoints, an overlapping spell contributes only its observed
-portion, and later spells contribute nothing. A recorded failure exactly at
-the landmark enters the posterior. All spell-specific events and trigger
+portion, and later spells contribute nothing. For ordinary predictions, a recorded failure exactly at
+the landmark enters the posterior. Paired interventions use the history
+immediately before that instant. All spell-specific events and trigger
 clocks reset at entry. With an overlapping spell this calculation assumes
 that the two records describe distinct risk processes conditional on type.
 
@@ -182,10 +187,14 @@ modeled future start, use an equation reference in the fit. For a modeled
 future stop, supply its mapping. The command cannot infer either relationship
 from matching dates. Future censoring times are never used as transition
 rules. {cmd:closed#} honors a closure already observed by the landmark.
-A pending process is projected at risk until it occurs or a declared endpoint
-ends the path. Additional eligibility windows or future events that permanently
-close just one intermediate process require a model for that closure and are
-outside version 0.7.0. A needed open process with unknown status before the
+Use {cmd:closeon(process=event ...)} with {cmd:predict} or {cmd:toehazmargins}
+when a modeled event permanently ends eligibility for an intermediate event.
+For example, {cmd:closeon(2=3)} sets the future intensity of process 2 to zero
+once event 3 occurs. The outcome and other open processes can still occur.
+The forecast integrates the blocker time under its fitted hazard. This rule
+also applies within each arm of {cmd:intervene()}. Fit the intermediate equation
+with its effective observed time at risk. Use {cmd:competing()} when the
+blocking event ends follow-up for the target. A needed open process with unknown status before the
 landmark cannot be projected. To predict post-exit mortality, fit mortality
 using follow-up after exit.
 
@@ -199,6 +208,83 @@ and an instantaneous hazard evaluated there uses the entering period.
 outside the fitted periods. If an older fit contains only a single period
 and lacks its period label, refit or specify {cmd:extendcalendar}.
 Prediction in the final open duration band uses that band's fitted rate.
+
+{title:Paired event-timing policies}
+
+{pstd}
+{cmd:intervene(}{it:j}{cmd:)} compares forcing the first occurrence of
+modeled event {it:j} at the landmark with suppressing it through each
+requested horizon. Specify the target with {cmd:outcome()} and any terminal
+competitors with {cmd:competing()}. The selected event must be a distinct
+nonterminal process. Both arms use the same spells at risk, baseline profile,
+and frailty weights. Other modeled events evolve under the fitted hazards
+of each arm. The selected event has no natural transition in either arm.
+
+{pstd}
+For these policies the landmark is immediately before recorded events on its
+date. Exposure runs up to the landmark. Only failures strictly earlier enter
+the frailty posterior, including in other spells when using {cmd:subject()}.
+A recorded natural selected event, exit, death, or end of observation exactly
+at the landmark does not exclude someone who was at risk just before it.
+The forced event comes first at that instant, before prospective stochastic
+transitions. Its occurrence contributes no density factor and supplies no
+evidence of latent type. A zero horizon gives zero first-event risk in both
+arms. Ordinary forecasts retain their after-event landmark convention.
+
+{pstd}
+Use {cmd:closeon(process=event ...)} when occurrence of a modeled event
+permanently closes another intermediate process. For example, {cmd:closeon(2=3)}
+means event 3 ends eligibility for event 2. A prior occurrence of event 3
+excludes a spell from an intervention on event 2. In prospective histories the
+closure takes effect on the path where it occurs. Multiple blockers can be
+listed for a process. Target and competing endpoints are absorbing and cannot
+be closure recipients. Supply effective risk durations at estimation, including
+the earlier endpoint for a process that can close. The prediction declaration
+cannot change the fitted likelihood. When both events of a closure pair occurred at the same recorded time in a
+contributing history, {cmd:ties()} must put the process before its blocker.
+Spells outside the eligible population are checked when their history
+contributes to an eligible spell's shared-frailty posterior.
+
+{pstd}
+Use {cmd:@#} for modeled onsets and {cmd:eventstop(var=#)} for modeled stops.
+The commands cannot infer event links from variables containing realized dates.
+External schedules affecting a paired forecast require {cmd:scheduled} and
+must be known before intervention. This specification supports first events and
+permanent closure. Reopening, delayed eligibility, and recurrent transitions
+require a different model. Use {cmd:intervene()} for cumulative risk. Omit
+{cmd:track()}, {cmd:component()}, and {cmd:contrast()}.
+
+{pstd}
+At each group, profile and horizon, rows of {cmd:r(table)} report
+{cmd:force_now}, {cmd:defer}, and {cmd:difference} (force minus defer).
+{cmd:r(index)} and {cmd:r(components)} identify the rows. {cmd:r(J)} and
+{cmd:r(V)} cover all rows jointly. The difference uses the difference of the
+two gradients and the fitted {cmd:e(V)}, including clustered covariance.
+{cmd:per()} multiplies all three estimates and their SEs. Limits are
+pointwise normal delta-method intervals. This is a model-based comparison.
+A causal interpretation additionally requires a well-defined intervention,
+adequate support, and assumptions that the other fitted intensities and
+latent-type distribution remain valid under the policy.
+
+{pstd}
+For mortality (1), announcement (2), and exit (3), follow mortality through
+exit. Set announcement follow-up to end at announcement, exit, death or
+censoring, whichever occurs first. Set exit follow-up to end at exit, death
+or censoring. The two persistent shifts in mortality keep their own clocks.
+
+{phang2}{cmd:. toehaz dur adur xdur, failures(died ann_failure exit_event) id(id) shift1(@2 @3) shiftinteract1(1 2) shift2(none) shift3(@2) closed2 closed3 ties(2 3 1) vce(cluster ico)}{p_end}
+{phang2}{cmd:. toehazmargins, outcome(1) intervene(2) closeon(2=3) landmark(365) horizons(365 730) per(1000)}{p_end}
+
+{pstd}
+Writing A for the announcement shift and X for the exit shift, the four
+mortality log-rate increments are 0, A, X, and A + X + {cmd:[postjoint1]_cons}.
+An exit keeps the announcement clock running until its fitted stop, if any.
+
+{pstd}
+This counts all deaths, including deaths after exit. Add {cmd:competing(3)}
+to count only deaths before exit. The same margins call works if the fitted
+model omits {cmd:shiftinteract1()}. Run {cmd:toehaz_intervention_example.do}
+for a synthetic application using another equation order and time scale.
 
 {title:Standardization and inference}
 
@@ -287,6 +373,23 @@ entry. The 21-day standardized risk is 7.652 per 1,000 spells (SE 0.329).
 
 {phang2}{cmd:. predict double p21, outcome(2) horizon(21)}{p_end}
 {phang2}{cmd:. toehazmargins, outcome(2) horizons(21) per(1000)}{p_end}
+
+{title:Natural course with closure}
+
+{pstd}
+In {cmd:toehaz_intervention_example.do}, dispatch (1) ends eligibility for an
+invitation (3). Cancellation (2) remains possible after dispatch. To let
+invitations occur naturally before dispatch, use
+
+{phang2}{cmd:. predict double p_cancel, outcome(2) closeon(3=1) landmark(2) horizon(8)}{p_end}
+{phang2}{cmd:. toehazmargins, outcome(2) closeon(3=1) landmark(2) horizons(3 8) per(100)}{p_end}
+
+{pstd}
+The ordinary forecast includes eligible accounts already invited or dispatched
+and conditions on events recorded at the landmark. The paired comparison
+requires accounts eligible for invitation immediately before the landmark.
+Specify a common risk set if comparing the natural course and the two policies,
+and account for events tied with the landmark.
 
 {title:Account activation example}
 

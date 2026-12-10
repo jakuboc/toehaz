@@ -89,7 +89,7 @@ class StateForecast(Projection):
                 matrix[:d, d:] = np.eye(d)
             for s, history in enumerate(histories):
                 for j in self.hazards:
-                    if j in history:
+                    if not self.eligible(j, history):
                         continue
                     dest = (
                         n + self.label(history, j) - self.width
@@ -131,7 +131,7 @@ class StateForecast(Projection):
             result = np.zeros((dimension, 1 + size))
             survival = 1.0
             integrated = np.zeros(size)
-            eligible = [j for j in self.hazards if j not in history]
+            eligible = [j for j in self.hazards if self.eligible(j, history)]
             edges = self.edges(begin, horizon, history)
             for lo, hi in zip(edges, edges[1:]):
                 if hi <= lo:

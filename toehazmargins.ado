@@ -1,4 +1,4 @@
-*! version 0.7.0 09dec2026
+*! version 0.7.1 10dec2026
 program define toehazmargins, rclass
         version 16.1
         syntax [if] [in], [OUTcome(integer 1) HOrizons(numlist >=0 sort) ///
@@ -6,6 +6,7 @@ program define toehazmargins, rclass
                 OVER(varname numeric) CONTRast(string) PER(real 1) ///
                 Level(cilevel) SCHEDuled EXTENDCalendar EVENTStop(string) ///
                 STATistic(name) TRACK(numlist integer) COMPOnent(name) ///
+                INTERvene(numlist integer min=1 max=1) CLOSEOn(string) ///
                 PLOT SAVing(string asis)]
 
         if "`statistic'" == "" {
@@ -23,6 +24,12 @@ program define toehazmargins, rclass
                 exit 198
         }
 
+        if "`intervene'" != "" & ("`statistic'" != "risk" | ///
+                "`track'`component'`contrast'" != "") {
+                display as error "intervene() returns both risks and their " ///
+                        "difference. Omit track(), component(), and contrast()."
+                exit 198
+        }
         marksample touse
         if "`if'`in'" == "" {
                 quietly replace `touse' = e(sample)
@@ -70,7 +77,8 @@ program define toehazmargins, rclass
                         local opts `opts' originals(`originals')
                 }
         }
-        foreach opt in landmark competing track component eventstop {
+        foreach opt in landmark competing track component eventstop ///
+                intervene closeon {
                 if "``opt''" != "" {
                         local opts `opts' `opt'(``opt'')
                 }
@@ -269,6 +277,7 @@ program define toehazmargins, rclass
         }
         return local atvar "`atvars'"
         return local over "`over'"
+        return local intervene "`intervene'"
         return local statistic "`statistic'"
         return scalar outcome = `outcome'
         return scalar scale = `per'

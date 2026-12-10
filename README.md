@@ -23,7 +23,7 @@ net install mlad, from("https://raw.githubusercontent.com/jakuboc/mlad/main") re
 net install toehaz, from("https://raw.githubusercontent.com/jakuboc/toehaz/main") replace
 ```
 
-Version 0.7.0 includes `toehaz`, `toehazselect`, `predict` after either estimator, and `toehazmargins`. Use `which toehaz` or `which toehazselect` to check the installed version. For offline installation, extract the [v0.7.0 source ZIP](https://github.com/jakuboc/toehaz/archive/refs/tags/v0.7.0.zip) and use the extracted directory in `net install toehaz, from("...") replace`.
+Use `which toehaz` to check for version 0.7.1. When updating in an open Stata session, run `discard` before fitting or restoring estimates. For offline installation, download the source ZIP, extract it, and point `net install toehaz, from("...") replace` at the directory containing `toehaz.pkg`. [Download version 0.7.1](https://github.com/jakuboc/toehaz/archive/refs/tags/v0.7.1.zip)
 
 ## Rotterdam welfare spells
 
@@ -51,7 +51,7 @@ The example passes the 14 quarter boundaries from the archived Ox code directly 
 
 ## Predicting first sanctions in Rotterdam
 
-After running the Rotterdam example with version 0.7.0, these commands predict the 21-day risk of a first sanction from spell entry and compare two baseline age-band assignments (under 25 and 25–34) after standardizing over the other covariates. Each eligible spell contributes equally. Earlier spells of the same person inform the frailty probabilities at entry.
+After running the Rotterdam example, these commands predict the 21-day risk of a first sanction from spell entry and compare two baseline age-band assignments (under 25 and 25–34) after standardizing over the other covariates. Each eligible spell contributes equally. Earlier spells of the same person inform the frailty probabilities at entry.
 
 ```stata
 predict double sanction_risk, outcome(2) horizon(21)
@@ -60,6 +60,27 @@ toehazmargins, outcome(2) horizons(7 21) at(age_band=1 2) ///
 ```
 
 The example reports net first-sanction risk. At 21 days the overall estimate is **7.652 first sanctions per 1,000 spells** (SE 0.329, 95% CI 7.006–8.298). This net risk uses the sanction hazard with welfare exit excluded from the competing endpoints. The replication encodes the observed sanction date as an external trigger in the exit equation. Forecasts involving the exit hazard require the sanction to be linked as a modeled event (`@2`) if its future timing is unknown. The standard errors use the fitted covariance matrix. See `help toehazmargins` for the risk set, period boundaries, and supported covariate profiles.
+
+## Event timing and overlapping shifts
+
+`shiftinteract2(1 2)` adds one log-rate coefficient while the first and second shifts listed for equation 2 are both active. Each shift retains its own clock. Independently, `toehazmargins, intervene(3)` compares forcing event 3 at the landmark with suppressing it through the horizon. Both arms use the pre-intervention frailty posterior. Other modeled events follow their arm-specific hazards.
+
+The customer example models dispatch (1), cancellation (2) and invitation (3). Dispatch ends invitation eligibility. The following call estimates cancellations within three and eight months per 100 eligible accounts under each invitation policy, and the difference between the two.
+
+```stata
+do toehaz_intervention_example.do
+toehazmargins, outcome(2) intervene(3) closeon(3=1) landmark(2) ///
+        horizons(3 8) per(100)
+```
+
+For a natural-course prediction, use the same closure rule and let invitations arrive under their fitted hazard. An invitation can occur before dispatch, and cancellation can occur on either side of dispatch.
+
+```stata
+predict double p_cancel, outcome(2) closeon(3=1) landmark(2) horizon(8)
+toehazmargins, outcome(2) closeon(3=1) landmark(2) horizons(3 8) per(100)
+```
+
+Ordinary predictions include events observed at the landmark. The intervention arms share the eligible population and history immediately before the landmark. See `help toehazmargins` for the same-day convention, supported event structures, and paired confidence intervals. [Runnable example](toehaz_intervention_example.do)
 
 ## Three or more events
 

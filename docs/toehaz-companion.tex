@@ -7,7 +7,7 @@
 
 \title{Timing-of-events models with \texttt{toehaz}}
 \author{}
-\date{Technical companion to version 0.7.0\\9 December 2026}
+\date{Technical companion to version 0.7.1\\10 December 2026}
 
 \begin{document}
 
@@ -18,10 +18,9 @@ The Stata command \texttt{toehaz} fits two to five first-event hazards from a
 common time origin. Each hazard can respond to the realized timing of other
 events, and the latent log hazards can be correlated across equations.
 This companion derives the subject likelihood, gives the conventions for
-censoring and tied events, and documents estimation and inference. Two
-reproducible examples connect the model parameters to Stata's output,
-including the men's Rotterdam baseline with repeated welfare spells. We derive
-landmark risks and illustrate covariate standardization for first sanctions.
+censoring and tied events, and documents estimation and inference. The examples include the men's Rotterdam baseline with repeated welfare
+spells, covariate standardization for first sanctions, and a comparison of
+interventions on the timing of a modeled event.
 \end{abstract}
 
 \tableofcontents
@@ -106,7 +105,18 @@ changes the alert baseline on days 60 and 150. With the report as a trigger,
 \texttt{shiftcuts1(30)} changes its effect on day 110. A year effect changes on
 January 1, which can fall anywhere on either elapsed-time scale. The effect of
 a report in lag band $h$ is $\exp(\delta_{1rh})$ holding these other terms
-and frailty fixed. Two active triggers multiply their rate ratios.
+and frailty fixed. Their rate ratios multiply in the additive specification.
+For a selected pair $r,s$, define $A_{ijr}(t)=\sum_hD_{ijrh}(t)$.
+The option \texttt{shiftinteract}$j$\texttt{($r$ $s$)} adds
+$\gamma_j A_{ijr}(t) A_{ijs}(t)$ to the log rate. Each trigger keeps its
+original onset, stop and elapsed-time clock. For constant main effects the
+four log-rate shifts are $0$, $\delta_{jr}$, $\delta_{js}$ and
+$\delta_{jr}+\delta_{js}+\gamma_j$. If the first effect changes after
+366 days and the second event occurs on day 300 after the first, the first
+effect still changes on day 366. The coefficient $\gamma_j$ applies only
+while both windows are open and uses the same event ordering as the main
+effects. The same term enters pooled and frailty fits, support selection,
+and forecasts.
 
 The risk-set average rate depends on the distribution of $v_{ij}$ among those
 still at risk with that history. For example, subjects who receive a sanction
@@ -490,6 +500,9 @@ variables. Use \texttt{none} alone to suppress shifts. Two hazards default to
 and duplicate triggers are disallowed.
 \item[{\texttt{shiftcuts}$j$\texttt{()}}] Increasing positive lags since a trigger.
 Defaults to one post-trigger band. A list of cuts requires a trigger.
+\item[{\texttt{shiftinteract}$j$\texttt{($r$ $s$)}}] Positions of two distinct
+fitted triggers in equation $j$. Their constant overlap coefficient is
+\texttt{[postjoint}$j$\texttt{]\_cons}.
 \item[{\texttt{shiftstops}$j$\texttt{()}, \texttt{closed}$j$}] One elapsed stop variable or
 dot per trigger if stops are supplied. \texttt{closed}$j$ declares censored
 modeled source $j$ closed to future eligible events.
@@ -629,6 +642,15 @@ It requires failures and positive exposure in every hazard. For each
 duration, calendar or trigger grid, each band, including its reference, needs
 observed exposure and failures. If a band fails the check, inspect the
 effective risk window and counts before combining neighboring bands.
+For a requested shift interaction the estimator also checks exposure and
+failures in each joint state and whether the overlap column is independent
+of the other fitted log-rate terms. An identifying constraint can resolve
+a missing state or an exact dependency. Predictions in that state then
+rely on the restriction. For example, fixing $\gamma_j=0$ imposes additive
+log-rate shifts in the overlap. In equation 1, use
+\texttt{constraint define 1 [postjoint1]\_cons = 0} and add
+\texttt{constraints(1)} to the fit. Postestimation with an earlier preview
+fit containing an overlap term requires refitting to run these checks.
 
 
 \subsection*{Implementation files}
@@ -636,7 +658,12 @@ The wrapper \texttt{toehaz.ado} passes the data to the likelihood evaluator
 in \texttt{toehaz\_ll.py}. The files \texttt{toehaz\_em.py} and
 \texttt{toehaz\_em\_setup.py} implement the warm-up. The \texttt{tests/}
 directory includes checks of the likelihood, event ordering, and constrained
-starting values.
+starting values. An equation whose rate is constant over a spell uses one
+exposure per spell. For positive exposure $y$ and time-invariant log rate
+$b$, its integrated hazard is evaluated as $\exp(b+\log y)$, with zero
+exposure contributing zero. Equations with time-varying rates use the
+positive-width intervals defined by their own cuts and triggers. An
+overlap term uses the two existing activity indicators on those intervals.
 
 \section{Prediction from a landmark}
 Let $a$ be a spell's calendar entry date and $L$ its elapsed landmark.
@@ -675,6 +702,156 @@ The calculation propagates state probabilities over constant-rate intervals.
 Duration bands measured from a future trigger require integration over its
 possible occurrence times. A modeled trigger is linked by equation number;
 \texttt{scheduled} declares external dates known at the landmark.
+For a stop driven by a modeled event use, for example,
+\texttt{eventstop(stopvar=3)}. The window then closes when event 3 occurs
+on each prospective path, even if its onset is still pending.
+Forecasts requiring an unresolved external schedule or a needed process
+with unknown pre-landmark status cannot be calculated. Forecast dates
+normally stay within the fitted calendar periods. \texttt{extendcalendar}
+carries the nearest fitted period effect beyond them.
+
+For permanent modeled shifts with constant rates between events, the risk
+calculation propagates one trajectory over the requested horizons.
+Within a call and covariate profile, spells with identical type-specific
+rates and initial event states can share their conditional risk curves.
+Each spell still uses its own posterior and its own posterior derivatives.
+Fitted clocks, external schedules or trigger stops that require separate
+event times are evaluated with the corresponding time-dependent rates.
+
+\subsection*{Closure and intervention on an event time}
+With \texttt{closeon($k$=$l$)}, event $l$ permanently closes intermediate
+process $k$. On each prospective path the intensity of $k$ becomes zero at
+the blocking event. The target can continue after $l$. If the blocking
+event ends target follow-up, declare it in \texttt{competing()}.
+The estimation data must already give the effective at-risk duration of
+$k$. Ordinary predictions use the history through the landmark, including
+recorded failures at equality. A prior closure removes the intermediate
+transition from future paths. A fitted \texttt{closed}$k$ endpoint records a
+closure already observed in a spell. A future transition that closes $k$
+requires the corresponding \texttt{closeon()} declaration. Multiple events
+may close the same intermediate. If both events occurred on the same recorded
+date in a contributing history, \texttt{ties()} must put the intermediate
+before its blocker. Closure recipients must be nonterminal. These forecasts
+cover first occurrences and permanent closure. Delayed eligibility,
+reopening and recurrent transitions require a different specification.
+
+For \texttt{intervene($k$)}, form the cohort and the posterior weights
+immediately before $L$. Let $F^a_{ijm}(h)$ be the conditional target risk
+under arm $a$. One arm adds event $k$ to the path at $L$. The other
+suppresses its transition through $L+h$. The selected event must be a
+nonterminal event distinct from the target. Each spell must be under
+observation, event-free for the selected event and endpoints, and eligible
+for the intervention immediately before $L$. An observed event or endpoint
+at exactly $L$ leaves a previously eligible spell in this cohort. Exposure
+up to $L$ informs the posterior and only failures strictly before $L$ enter
+its event counts, including in other spells of the same subject. The forced
+event comes first at $L$, without an event-density factor in the common
+posterior. All remaining transitions follow their arm-specific fitted
+intensities and closure rules. Future recorded event dates play no role. With $n$ eligible spells,
+\[
+ R^a(h)=n^{-1}\sum_{i,m} w_{im}((a_i+L)^-)F^a_{ijm}(h),\quad
+ D(h)=R^{\mathrm{now}}(h)-R^{\mathrm{defer}}(h).
+\]
+Here $a_i$ denotes the spell's calendar origin. Stack the two risks and
+their difference before computing $J\widehat VJ'$. This retains the
+cross-arm covariance, including uncertainty in the common posterior. The
+fitted transition model defines this contrast. A causal interpretation
+also requires a valid intervention and identifying assumptions about
+assignment, common support and the stability of the remaining intensities
+and latent-type distribution under intervention.
+
+\subsection*{Worked intervention with a nonterminal closure}
+Run \texttt{toehaz\_intervention\_example.do} to generate the account
+histories. Dispatch (equation 1) ends eligibility for an invitation
+(equation 3). A cancellation (equation 2) is counted even after dispatch.
+The model allows invitation to affect dispatch and the effects of invitation
+and dispatch on cancellation to overlap. Times in this example are months.
+\begin{verbatim}
+toehaz td tc ti, failures(dispatched cancelled invited) ///
+    id(account) shift1(@3) shift2(@3 @1) shift3(none) ///
+    shiftinteract2(1 2) closed1 closed3 ties(3 1 2) ///
+    frailty(none) vce(cluster region)
+toehazmargins, outcome(2) intervene(3) closeon(3=1) ///
+    landmark(2) horizons(3 8) per(100)
+\end{verbatim}
+Among the 1,588 accounts eligible just before month 2, the fitted risks
+of cancellation over the following 8 months are 27.297 per 100 with an
+immediate invitation and 14.887 per 100 with invitation deferred. Their
+difference is 12.410 per 100 (clustered SE 1.149, pointwise 95\% interval
+10.157--14.663). Omitting \texttt{shiftinteract2()} from the fit imposes
+$\gamma_2=0$ and the same margins call integrates over dispatch. For a
+natural-course forecast, let invitations occur under their fitted hazard.
+\begin{verbatim}
+predict double p_cancel, outcome(2) closeon(3=1) ///
+    landmark(2) horizon(8)
+toehazmargins, outcome(2) closeon(3=1) ///
+    landmark(2) horizons(3 8) per(100)
+\end{verbatim}
+This last call includes accounts already invited or dispatched by month 2
+if they are still eligible for the cancellation forecast.
+
+A constant-rate case gives an analytic check on a fully indirect effect.
+Suppose an invitation changes only the dispatch rate $x$, and dispatch
+changes the cancellation rate from $d_0$ to $d_1$. Conditional on type,
+a previously undispatched account remains free of cancellation with probability
+\[
+ S(h;x)=e^{-(d_0+x)h}
+       +\int_0^h x e^{-(d_0+x)u}e^{-d_1(h-u)}\,du .
+\]
+The two terms are survival without dispatch and survival with dispatch at
+some $u\le h$. Writing $g=d_0+x-d_1$, the integral is
+$x e^{-d_1h}(1-e^{-gh})/g$, with limit $xh e^{-d_1h}$ at $g=0$.
+The paired cancellation-risk difference is therefore
+$S(h;x_{\rm defer})-S(h;x_{\rm now})$, averaged with the common landmark
+weights. It vanishes when the invitation leaves dispatch unchanged, and
+also when dispatch leaves cancellation unchanged.
+
+\subsection*{Prediction statistics and standardized inference}
+\texttt{predict} gives a spell-level result at one \texttt{horizon()}.
+\texttt{toehazmargins} can report several \texttt{horizons()}. Each horizon
+is elapsed time after the landmark. The default statistic is cumulative
+incidence. \texttt{statistic(survival)} gives the probability of remaining
+free of the target and all declared competitors. With \texttt{track()},
+\texttt{statistic(state)} gives the occupation probabilities, and
+\texttt{statistic(time)} integrates them over the forecast window. A state
+label records the first terminal event (\texttt{s} while still event-free)
+and the observed occurrence of each tracked event in the stated order.
+For example, \texttt{s\_1} means event-free after the single tracked event.
+A terminal event freezes the state. On the unit scale the occupation times
+sum to the horizon. \texttt{statistic(hazard)} evaluates the instantaneous
+target rate at the horizon, using the rate on the right of a cutpoint.
+The standardized hazard is the sum of target densities divided by the sum
+of event-free probabilities. \texttt{statistic(posterior)} gives the
+landmark probability of a named frailty cell, including after an endpoint,
+with the horizon set to zero or omitted. Select a \texttt{component()} for
+individual predictions with several possible components.
+
+By default \texttt{toehazmargins} averages over eligible estimation
+spells. An explicit \texttt{if}/\texttt{in} selects the forecast population.
+\texttt{over()} forms groups before assignment of \texttt{at()} profiles.
+The assigned covariates apply to the target spell from its entry. Its
+history likelihood and future rates both use the assigned profile. Other
+spells retain their observed covariates. Profiles must respect the fitted
+factor levels and estimable covariate combinations. For ordinary margins,
+\texttt{contrast(difference)} and \texttt{contrast(ratio)} compare each
+profile with the first within group, or each group with the first for a
+single profile. A ratio uses a log-scale confidence interval.
+
+For each intervention group, profile and horizon, \texttt{r(table)} gives
+\texttt{force\_now}, \texttt{defer} and \texttt{difference}, in that order.
+\texttt{r(components)} names the components and \texttt{r(index)} identifies
+groups, profiles, components and their eligible counts. \texttt{r(J)} is the
+Jacobian of the reported estimates and \texttt{r(V)} their joint covariance.
+Let $J_D=J_{\rm now}-J_{\rm defer}$ be the gradient of the difference on
+the unit scale. With \texttt{per($q$)}, the reported difference is $qD(h)$
+and its standard error is $q\sqrt{J_D\widehat VJ_D'}$.
+\texttt{level()} sets the pointwise confidence level. Clustered fits use
+the stored clustered \texttt{e(V)}. Inference conditions on the forecast
+population and histories and on the chosen frailty support and constraints.
+Use \texttt{plot} or \texttt{saving()} to graph or export the estimates
+and limits. Paired interventions report cumulative risks and their difference
+jointly. They take \texttt{at()} and \texttt{over()} while reserving the
+components and contrast for the two policies.
 
 \subsection*{First sanctions in Rotterdam}
 After the men's baseline fit, run
@@ -694,14 +871,8 @@ a future sanction by a modeled trigger if its date is unknown at entry.
 The last command assigns each eligible spell to age band 1 and then 2
 (under 25 and 25--34). It recomputes history weights and future rates
 for the target spell, keeping the covariates of related spells observed.
-Each profile mean weights spells equally. The contrast is the second
-mean minus the first at each horizon. If $J$ is the Jacobian of the vector
-of means, their joint covariance is $J\widehat V J'$, using the fitted
-parameter covariance, including its cluster adjustment when requested.
-This conditions on the target population, its histories and fitted support.
-See \texttt{help toehazmargins} for group comparisons, posterior type
-probabilities, instantaneous hazards, state probabilities and restricted
-mean times in states.
+At each horizon the reported contrast subtracts the mean for men under 25
+from the mean for men aged 25--34, weighting eligible spells equally.
 
 \begin{thebibliography}{9}
 
