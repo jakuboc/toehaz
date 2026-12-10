@@ -747,6 +747,44 @@ Each spell still uses its own posterior and its own posterior derivatives.
 Fitted clocks, external schedules or trigger stops that require separate
 event times are evaluated with the corresponding time-dependent rates.
 
+\subsection*{One future intermediate event}
+Fix a frailty type and suppose that the target is the only absorbing
+endpoint. In an intervention arm the chosen event is forced at the
+landmark or suppressed through the horizon. Suppose one intermediate
+event remains stochastic. From the landmark, let $d_0(t)$ be the target rate before that event,
+$x(t)$ its intermediate-event rate, and $d_1(t\mid s)$ the target rate after
+it occurs at $s$. Define
+\[
+ A(s)=\int_0^s[d_0(t)+x(t)]\,dt,\qquad
+ B_h(s)=\int_s^h d_1(t\mid s)\,dt .
+\]
+Conditioning on which event occurs first gives the target risk
+\[
+ F(h)=\int_0^h e^{-A(s)}
+       \left[d_0(s)+x(s)\bigl(1-e^{-B_h(s)}\bigr)\right]ds .
+\]
+For a lag cut $c$, the post-event band changes at $s+c$. Split the
+domain of $s$ at every fixed change in rates, and wherever $s+c$ reaches
+a fixed change or $h$. Between consecutive split points, $d_0$ and $x$
+are constant and both cumulative hazards are affine in $s$. For an affine
+exponent $E$ on $[a,b]$, let $z=|E(b)-E(a)|$. Then
+\[
+ \int_a^b e^{-E(s)}\,ds
+  =(b-a)e^{-\min\{E(a),E(b)\}}\,\frac{1-e^{-z}}{z}.
+\]
+At $z=0$ the last factor is one. The implementation uses
+\texttt{expm1} near equality and a series for small post-event cumulative
+target hazards. Differentiating the piece integrals gives the rate
+gradients. The fitted clocks, interactions and stops determine $d_0,x,d_1$.
+Both arms use the common pre-intervention frailty posterior in the
+standardized risk and its derivatives.
+When the horizon ends before or at the first reachable lag cut, state
+transitions suffice. More complex paths with reachable lag bands use
+adaptive quadrature. The calculation also works after
+\texttt{estimates use} with the saved coefficients and covariance matrix.
+Supply the history and covariates in memory and select the intended
+forecast cohort explicitly when the estimation sample indicator is unavailable.
+
 \subsection*{Closure and intervention on an event time}
 With \texttt{closeon($k$=$l$)}, event $l$ permanently closes intermediate
 process $k$. On each prospective path the intensity of $k$ becomes zero at

@@ -1,4 +1,4 @@
-*! version 0.7.2 10dec2026
+*! version 0.7.2 10dec2026 (prediction fix)
 program define _toehaz_risk, rclass
         version 16.1
         syntax [if] [in], OUTcome(integer) HOrizons(numlist >=0 sort) ///
@@ -156,6 +156,7 @@ program define _toehaz_risk, rclass
         quietly findfile toehaz_risk.py
         local engine `"`r(fn)'"'
         quietly _toehaz_runtime `"`engine'"'
+        local progress = c(noisily)
         python: _toehaz_run_risk()
         if `"`riskerror'"' != "" {
                 display as error `"`riskerror'"'

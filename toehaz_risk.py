@@ -3,6 +3,7 @@
 import json
 import re
 from datetime import date
+from time import monotonic
 from typing import NamedTuple
 
 import jax
@@ -863,7 +864,7 @@ _derivatives = jax.jit(jax.jacrev(forecast_sum))
 
 
 def run():
-    from sfi import Data, Macro, Matrix, Scalar
+    from sfi import Data, Macro, Matrix, Scalar, SFIToolkit
 
     loc = Macro.getLocal
     rows = np.flatnonzero(np.asarray(Data.get(loc("touse"))).ravel())
@@ -900,6 +901,29 @@ def run():
     if model.stat not in {"risk", "survival"} or model.policy is not None:
         dynamic = model.keep
         fixed = np.array([], dtype=int)
+    show_progress = loc("progress") == "1" and n > 0
+    last_update = monotonic()
+    announced = False
+
+    def report(completed):
+        nonlocal announced, last_update
+        if not show_progress:
+            return
+        now = monotonic()
+        if not (
+            (completed == 0 and n >= 256)
+            or now - last_update >= 5
+            or (announced and completed == n)
+        ):
+            return
+        SFIToolkit.displayln(
+            f"Forecasting eligible spells   {completed:,}/{n:,}"
+        )
+        SFIToolkit.pollnow()
+        last_update = now
+        announced = True
+
+    report(0)
     for i in range(0, len(fixed), 256):
         ids = fixed[i : i + 256]
         batch = model.batch(ids)
@@ -916,6 +940,7 @@ def run():
             J, values = _gradient(b, batch, model.layout, survival=survival)
             totals += np.asarray(values)
             jac += np.asarray(J)
+        report(i + len(ids))
     if len(dynamic):
         # The numerical integration computes the derivative of each type's
         # conditional probability w.r.t. its equation log rates. Pull these
@@ -967,6 +992,7 @@ def run():
                         b, batch, prob, slope, model.layout, model.baseline
                     )
                 )
+            report(len(fixed) + i + len(ids))
     if not loc("generate"):
         if not np.isfinite(jac).all() or not np.isfinite(totals).all():
             raise ValueError("Nonfinite risk or gradient.")

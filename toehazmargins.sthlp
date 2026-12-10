@@ -1,5 +1,5 @@
 {smcl}
-{* version 0.7.2, 10dec2026}{...}
+{* version 0.7.2, 10dec2026 (prediction fix)}{...}
 {title:Predictions and standardized comparisons after toehaz and toehazselect}
 
 {pstd}
@@ -174,12 +174,19 @@ fitted intensities, and each eligible intermediate event may occur once.
 {pstd}
 With constant effects of a future event, the command propagates the
 probabilities of all reachable event histories through the piecewise-constant
-hazard intervals using matrix exponentials. With fitted bands for time since
-a future event, it integrates over its occurrence time by adaptive numerical
-quadrature. This preserves the duration clock of each trigger. The latter
-calculation can take substantially longer with several pending events and
-lag bands. Calendar and baseline duration effects, known external schedules,
-and covariate interactions apply along each history.
+hazard intervals using matrix exponentials. This also applies to risk
+horizons too short for any pending event to reach its next lag band.
+In an {cmd:intervene()} arm, the chosen event is forced or suppressed.
+If one stochastic intermediate event remains and the target is the only
+absorbing endpoint, the command can integrate directly over the intermediate
+event time. It splits that time at fixed rate changes and where a moving lag
+cut meets a fixed boundary or the horizon. Each piece and its derivatives
+are evaluated analytically. More complex paths with reachable lag bands
+use adaptive quadrature. Each trigger keeps its own clock in all cases.
+
+{pstd}
+Long forecasts report completed eligible spells for the current group and
+covariate profile. {cmd:quietly} suppresses progress output.
 
 {pstd}
 {cmd:eventstop(end_ann=3)} declares that a fitted trigger-stop variable named

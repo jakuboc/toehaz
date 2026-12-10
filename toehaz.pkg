@@ -1,6 +1,7 @@
 v 3
 d toehaz - Multivariate timing-of-events models with mlad and JAX
 d Version 0.7.2
+d Includes the prediction fix for banded effects of future events.
 d Requires Stata 16.1 or later and mlad with a configured Python runtime.
 d Distribution-Date: 20261210
 f toehaz.ado

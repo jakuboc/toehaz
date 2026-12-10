@@ -5,6 +5,7 @@ import re
 import numpy as np
 from scipy.integrate import quad_vec
 from scipy.linalg import expm, expm_frechet
+from scipy.special import hyp1f1
 
 
 def stop_links(text, k):
@@ -122,6 +123,7 @@ class Projection:
                 for j in self.hazards
                 if m.policy not in self.blockers.get(j, ())
             ]
+            self.pending = [j for j in self.pending if j in self.hazards]
         self.blocks = {}
         self.triggers = {}
         self.boundaries = set()
@@ -158,8 +160,12 @@ class Projection:
                     self.boundaries.update(start + cuts)
                 if np.isfinite(stop):
                     self.boundaries.add(stop)
-                if source in self.pending and len(cuts) > 1 and stop > 0:
-                    self.lags.setdefault(source, set()).update(cuts[1:])
+                if source in self.pending:
+                    # Even an immediate event cannot reach a band that
+                    # starts at or after the window's fixed stop.
+                    reachable = [cut for cut in cuts[1:] if cut < stop]
+                    if reachable:
+                        self.lags.setdefault(source, set()).update(reachable)
                 triggers.append((source, start, stopper, stop, cuts, values))
             self.triggers[j] = triggers
 
@@ -268,6 +274,94 @@ class Projection:
                 adjoints[first:] = active @ transition.T
         return risks, slopes
 
+    def one_event_risks(self, lp, horizon, gradient):
+        """Integrate one pending event, sharing its schedule across types."""
+        (event,) = self.pending
+        fixed = self.edges(0.0, horizon, {})
+        knots = set(fixed)
+        for boundary in fixed:
+            for lag in self.lags[event]:
+                crossing = boundary - lag
+                if 0 < crossing < horizon:
+                    knots.add(crossing)
+        knots = sorted(knots)
+        rate_ids = {}
+
+        def rate_index(j, at, history):
+            codes = tuple(self.features(j, at, history))
+            return rate_ids.setdefault(codes, len(rate_ids))
+
+        # Until the intermediate occurs, the spell can experience either
+        # event. After it occurs at s, only the target remains at risk.
+        before, after = [], []
+        for lo, hi in zip(knots, knots[1:]):
+            middle = (lo + hi) / 2
+            target = rate_index(self.target, middle, {})
+            intermediate = rate_index(event, middle, {})
+            before.append((target, intermediate))
+            history = {event: lo}
+            post = self.edges(lo, horizon, history)
+            segments = [
+                (rate_index(self.target, (a + b) / 2, history), b - a)
+                for a, b in zip(post, post[1:])
+            ]
+            after.append(segments)
+        width = np.diff(knots)
+        pre_time = np.zeros((len(knots), len(rate_ids)))
+        post_time = np.zeros_like(pre_time)
+        target_index, event_index = np.array(before).T
+        steps = np.arange(1, len(knots))
+        pre_time[steps, target_index] = width
+        pre_time[steps, event_index] += width
+        np.cumsum(pre_time, axis=0, out=pre_time)
+        for row, segments in enumerate(after):
+            for rate, duration in segments:
+                post_time[row, rate] += duration
+
+        # A(s) is the cumulative pre-event rate up to s. H(s) is the
+        # cumulative target rate from s to the horizon given that event.
+        # Between consecutive knots all fixed and moving boundaries stay
+        # in the same order, so both exposure vectors are affine in s.
+        design = np.zeros((len(rate_ids), lp.shape[1]))
+        for codes, index in rate_ids.items():
+            design[index, list(codes)] = 1.0
+
+        # These are small, per-spell products. Using the NumPy contraction
+        # also avoids spurious floating-point warnings from Accelerate BLAS.
+        hazards = np.exp(np.einsum("cp,rp->cr", lp, design))
+        a = np.einsum("cr,kr->ck", hazards, pre_time)
+        h = np.einsum("cr,kr->ck", hazards, post_time)
+        left, right = _exp_weights(a)
+        alive_left, alive_right = _exp_weights(a + h)
+        target_left, target_right = left - alive_left, right - alive_right
+        _small_target_weights(a, h, target_left, target_right)
+        pre_weight = (left + right) * width
+        post_weight = (target_left + target_right) * width
+        target_rate = hazards[:, target_index]
+        event_rate = hazards[:, event_index]
+        incidence = target_rate * pre_weight + event_rate * post_weight
+        risk = incidence.sum(axis=1)
+        if not gradient:
+            return risk, None
+
+        # Differentiate at fixed intermediate event time. The two endpoint
+        # weights integrate the left and right affine basis functions.
+        def exposure_score(weight, exposure):
+            return np.einsum("ck,k,kr->cr", weight, width, exposure)
+
+        pre_left = target_rate * left + event_rate * target_left
+        pre_right = target_rate * right + event_rate * target_right
+        slope = (
+            -exposure_score(pre_left, pre_time[:-1])
+            - exposure_score(pre_right, pre_time[1:])
+            + exposure_score(event_rate * alive_left, post_time[:-1])
+            + exposure_score(event_rate * alive_right, post_time[1:])
+        )
+        for row, direct, mediated in zip(slope, pre_weight, post_weight):
+            np.add.at(row, target_index, direct)
+            np.add.at(row, event_index, mediated)
+        return risk, np.einsum("cr,rp->cp", slope * hazards, design)
+
     def timed(self, lp, horizon, gradient):
         # Condition on the next jump and carry its actual time into the child
         # state. Differentiate the original jump density at fixed jump time.
@@ -351,6 +445,49 @@ class Projection:
         return result[0], result[1:]
 
 
+def _exp_weights(cumulative):
+    """Integral of exp(-linear hazard) against each endpoint basis on [0,1]."""
+    start, stop = cumulative[:, :-1], cumulative[:, 1:]
+    z = np.abs(stop - start)
+    # Work from the smaller exponent. Both weights remain bounded even
+    # when the pre-minus-post rate changes sign or approaches zero.
+    mass = np.ones_like(z)
+    np.divide(-np.expm1(-z), z, out=mass, where=z != 0)
+    far = np.empty_like(z)
+    small = z < 1e-3
+    x = z[small]
+    far[small] = 0.5 + x * (-1 / 3 + x * (1 / 8 - x / 30))
+    x = z[~small]
+    far[~small] = (mass[~small] - np.exp(-x)) / x
+    scale = np.exp(-np.minimum(start, stop))
+    near, far = (mass - far) * scale, far * scale
+    increasing = start <= stop
+    return np.where(increasing, near, far), np.where(increasing, far, near)
+
+
+def _small_target_weights(a, h, left, right):
+    """Evaluate rare-target incidence without differencing two survivals."""
+    small = np.maximum(h[:, :-1], h[:, 1:]) < 1e-5
+    if not np.any(small):
+        return
+    initial = h[:, :-1][small]
+    change = h[:, 1:][small] - initial
+    # The cubic expansion of 1-exp(-H) has relative error < 5e-17
+    # here. Integrate its polynomial terms against exp(-A) exactly.
+    powers = np.arange(1, 6)[:, None]
+    z = (a[:, 1:] - a[:, :-1])[small]
+    moments = hyp1f1(powers, powers + 1, -z) / powers
+    coef = np.array([
+        initial * (1 - initial / 2 + initial**2 / 6),
+        change * (1 - initial + initial**2 / 2),
+        -change**2 * (1 - initial) / 2,
+        change**3 / 6,
+    ])
+    scale = np.exp(-a[:, :-1][small])
+    left[small] = scale * np.sum(coef * (moments[:-1] - moments[1:]), axis=0)
+    right[small] = scale * np.sum(coef * moments[1:], axis=0)
+
+
 def future_batch(model, ids, lp, gradient, force=False):
     risk = np.zeros((len(ids), len(model.grid), len(model.h)))
     jac = np.zeros((*risk.shape, lp.shape[-1])) if gradient else None
@@ -361,19 +498,36 @@ def future_batch(model, ids, lp, gradient, force=False):
         path = Projection(model, row, force)
         if path.target not in path.hazards:
             continue
-        for c, b in enumerate(lp[i]):
-            if not path.lags:
-                values, slopes = path.markov_risks(b, horizons, gradient)
-                risk[i, c] = values[inverse]
+        first_lag = min(
+            (min(cuts) for cuts in path.lags.values()), default=np.inf
+        )
+        nshort = np.searchsorted(horizons, first_lag, side="right")
+        if nshort:
+            short = (
+                slice(None) if nshort == len(horizons) else inverse < nshort
+            )
+            columns = inverse[short]
+            for c, b in enumerate(lp[i]):
+                values, slopes = path.markov_risks(
+                    b, horizons[:nshort], gradient
+                )
+                risk[i, c, short] = values[columns]
                 if gradient:
-                    jac[i, c] = slopes[inverse]
+                    jac[i, c, short] = slopes[columns]
+        for k in range(nshort, len(horizons)):
+            horizon = horizons[k]
+            if len(path.pending) == 1 and not path.competing:
+                values, slopes = path.one_event_risks(lp[i], horizon, gradient)
+                for column in np.flatnonzero(inverse == k):
+                    risk[i, :, column] = values
+                    if gradient:
+                        jac[i, :, column] = slopes
             else:
-                for k, horizon in enumerate(horizons):
-                    if horizon > 0:
-                        value, slope = path.timed(b, horizon, gradient)
-                        risk[i, c, inverse == k] = value
-                        if gradient:
-                            jac[i, c, inverse == k] = slope
+                for c, b in enumerate(lp[i]):
+                    value, slope = path.timed(b, horizon, gradient)
+                    risk[i, c, inverse == k] = value
+                    if gradient:
+                        jac[i, c, inverse == k] = slope
     return risk, jac
 
 
