@@ -16,6 +16,8 @@ Use `predict` for individual spells and `toehazmargins` for standardized risks, 
 
 ## Install
 
+Version 0.7.2 adds `entryactive#()` for first events already active at spell entry.
+
 In Stata 16.1 or later with Python, JAX, NumPy, and SciPy configured, run
 
 ```stata
@@ -23,10 +25,7 @@ net install mlad, from("https://raw.githubusercontent.com/jakuboc/mlad/main") re
 net install toehaz, from("https://raw.githubusercontent.com/jakuboc/toehaz/main") replace
 ```
 
-After updating in an open Stata session, run `discard` before restoring a
-saved fit and rerunning predictions. For offline installation, extract the ZIP and point
-`net install toehaz, from("...") replace` at the directory containing
-`toehaz.pkg`. [Download version 0.7.2](https://github.com/jakuboc/toehaz/archive/refs/tags/v0.7.2-prediction-fix.zip)
+Use `which toehaz` to check for version 0.7.2. When updating in an open Stata session, run `discard` before fitting or restoring estimates. For offline installation, download the source ZIP, extract it, and point `net install toehaz, from("...") replace` at the directory containing `toehaz.pkg`. [Download version 0.7.2](https://github.com/jakuboc/toehaz/archive/refs/tags/v0.7.2.zip)
 
 ## Rotterdam welfare spells
 
@@ -96,16 +95,6 @@ toehazmargins, outcome(2) closeon(3=1) landmark(2) horizons(3 8) per(100)
 ```
 
 Ordinary predictions include events observed at the landmark. The intervention arms share the eligible population and history immediately before the landmark. See `help toehazmargins` for the same-day convention, supported event structures, and paired confidence intervals. [Runnable example](toehaz_intervention_example.do)
-
-If the effect of dispatch on cancellation varies with time since dispatch,
-the forecast averages over possible dispatch dates. When dispatch is the
-only pending intermediate event and cancellation is the sole endpoint,
-the engine integrates this risk and its derivatives analytically. For
-horizons too short to reach the next lag band it uses state transitions.
-More complex paths with reachable lag bands use adaptive quadrature.
-The calculation runs separately for each fitted frailty type and uses the
-landmark posterior and the fit's covariance matrix for inference. Long
-forecasts report the number of eligible spells completed. [Derivation in the technical companion](docs/toehaz-companion.pdf)
 
 ## Three or more events
 
