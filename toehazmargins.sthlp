@@ -394,6 +394,49 @@ entry. The 21-day standardized risk is 7.652 per 1,000 spells (SE 0.329).
 {phang2}{cmd:. predict double p21, outcome(2) horizon(21)}{p_end}
 {phang2}{cmd:. toehazmargins, outcome(2) horizons(21) per(1000)}{p_end}
 
+{title:A one-year forecast of paid-work exits in Rotterdam}
+
+{pstd}
+One Rotterdam recipient received his first sanction on 1 March 2002. His
+welfare spell ended on 10 May with the destination recorded as "other
+reason". That exit contributes to estimation. Both forecasts go back to
+just before 1 March, when he was receiving welfare and eligible for a
+first sanction. In one forecast he gets a sanction that day. In the other
+his first sanction is deferred for 365 days. Both exits remain possible
+at the fitted rates for the corresponding policy.
+
+{pstd}
+The recorded May exit date supplies no future information to either
+forecast. On 1 June there is still a chance he is on welfare under each
+policy. A paid-work exit on 1 June means that he leaves welfare that day
+and the welfare office records paid work as the reason. If he left welfare
+in May for another reason and then found a job in June, his welfare spell
+would still have ended in May.
+
+{pstd}
+Run {cmd:toehaz_rotterdam_forecast.do} to load the archive, fit the three
+equations and reproduce the results. Pass the original CSV as its first
+argument to run offline. This illustration splits the destinations pooled
+in the men's Table II replication. Equation 1 is exit recorded as paid
+work (code 11), equation 2 is any other recorded exit, and equation 3
+is first sanction. The model uses all 17,055 men's spells. For the forecast,
+{cmd:if sanctioned == 1} selects spells with a recorded first sanction.
+For each of those spells {cmd:sanction_days} is the elapsed time from entry
+to its own sanction. Both forecasts start just before that sanction.
+
+{phang2}{cmd:. toehazmargins if sanctioned == 1, outcome(1) intervene(3) competing(2) landmark(sanction_days) horizons(365) per(100)}{p_end}
+
+{pstd}
+Across 2,130 sanctioned spells (2,103 men), the model predicts 12.61
+paid-work exits per 100 spells with sanction on the recorded date and 13.38
+with a year's deferral. The paired difference is -0.76 per 100 (95% CI
+-2.29 to 0.77, clustered by recipient). A change in the rate of exit for
+other reasons can change these risks by changing time spent on welfare.
+
+{pstd}
+Both forecasts project 365 days using the fitted exit rates. All 925 spells
+whose horizon falls after the archive closes contribute to both averages.
+
 {title:Natural course with closure}
 
 {pstd}

@@ -11,6 +11,7 @@ f toehaz_em_setup.py
 f toehaz_em.py
 f toehaz.sthlp
 f toehaz_example.do
+f toehaz_rotterdam_forecast.do
 f toehaz_three_example.do
 f toehazselect.ado
 f toehazselect.sthlp

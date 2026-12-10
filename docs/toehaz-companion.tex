@@ -19,8 +19,8 @@ common time origin. Each hazard can respond to the realized timing of other
 events, and the latent log hazards can be correlated across equations.
 This companion derives the subject likelihood, gives the conventions for
 censoring and tied events, and documents estimation and inference. The examples include the men's Rotterdam baseline with repeated welfare
-spells, covariate standardization for first sanctions, and a comparison of
-interventions on the timing of a modeled event.
+spells, covariate standardization for first sanctions, and a one-year
+comparison of exits to paid work starting at each spell's first sanction.
 \end{abstract}
 
 \tableofcontents
@@ -596,7 +596,8 @@ The sanction log-rate shift is 0.194 and the log likelihood is
 approximately $-82{,}889.420$. The do-file prints selected
 coefficients alongside the corresponding Table II values. The published
 model defines the windows in months and the archived Ox example has
-two bonus windows.
+two bonus windows. Section~\ref{sec:forecast} uses the same archive to
+illustrate a different question about sanction timing and paid-work exits.
 
 \subsection*{Three clocks starting at signup}
 In \texttt{toehaz\_three\_example.do}, 3,500 accounts are grouped into
@@ -689,18 +690,122 @@ exposure contributing zero. Equations with time-varying rates use the
 positive-width intervals defined by their own cuts and triggers. An
 overlap term uses the two existing activity indicators on those intervals.
 
-\section{Prediction from a landmark}
-Let $a$ be a spell's calendar entry date and $L$ its elapsed landmark.
-A forecast of length $h$ covers $(L,L+h]$. The information set
-$\mathcal H_{a+L}$ includes events at the landmark. For a first-event
-forecast the target and declared competing events must still be event-free.
-A process known to be permanently closed at that instant has zero future
-intensity. Its earlier exposure still contributes to inference about type.
+\clearpage
+\section{Predicting risk over a fixed horizon}\label{sec:forecast}
+\subsection*{Will this welfare spell end in paid work within a year?}
+One man in the Rotterdam data received his first benefit sanction on
+1 March 2002. On 10 May the welfare office recorded that his spell
+ended for ``other reason.'' The May record helps fit the model. It tells
+us how long he remained on welfare and how his spell ended. Now go back
+to 1 March, just before the sanction. He was receiving welfare and had
+never been sanctioned in this spell. What was his chance of leaving
+welfare for paid work in the next 365 days? We can ask that question
+twice for the same man.
+
+\begin{description}
+\item[First sanction on 1 March.] From that day, use the fitted exit
+rates for a sanctioned recipient. The sanction can change both his rate
+of leaving for paid work and his rate of leaving for another reason.
+\item[Defer the first sanction for a year.] Start from the same
+March history and use the exit rates for an unsanctioned recipient
+throughout the year. He can still leave welfare for either reason.
+\end{description}
+
+Neither forecast uses 10 May as his future exit date. Take 1 June.
+His recorded spell was already over. In the first forecast he still has
+an 86.25\% chance of receiving welfare in that spell on 1 June. In the
+second forecast the chance is 88.08\%. A paid-work exit on 1 June means
+that he leaves welfare that day and the welfare office records paid work
+as the reason. If he left welfare in May for another reason and then
+found a job in June, his welfare spell would still have ended in May.
+
+\paragraph{Whose risks are averaged?}
+Repeat the comparison for each spell in which a man received a first
+sanction. For the man above, start on 1 March. For a man sanctioned on
+another date, start just before his own sanction. His age, time already
+spent on welfare and history up to that point are the same in both
+forecasts. One forecast imposes the sanction that day. The other defers
+it for 365 days. The table gives each of the 2,130 sanctioned spells
+(2,103 men) equal weight.
+
+\begin{center}
+\begin{tabular}{lrr}
+ & Per 100 spells & 95\% interval\\
+\hline
+Sanction on its recorded date & 12.61 & 11.20 to 14.02\\
+Defer for one year & 13.38 & 12.82 to 13.93\\
+Immediate minus deferred & $-0.76$ & $-2.29$ to $0.77$\\
+\end{tabular}
+\end{center}
+
+The interval for the difference accounts for both forecasts coming from
+the same fit and for repeated spells of the same recipient. A change in the
+rate of exit for other reasons alone can change the chance of a paid-work
+exit, simply by changing the time people remain on welfare. A causal
+reading would require additional assumptions about how sanctions are assigned.
+
+\paragraph{Reproducing the calculation.}
+The package's replication of Table~II counts all recorded departures as
+welfare exits. For this illustration we fit separate rates for exit
+recorded as paid work (destination 11), any other recorded exit
+(including subsidized work, self-employment and exits with an unspecified
+reason), and first sanction. Destination 0 is censored at the last
+observation. The three rates depend on age and time since welfare
+entry, with duration cuts at 90 and 365 days. The fit uses
+\texttt{frailty(none)}. A modeled first sanction (\texttt{@3}) shifts
+both exit rates. The example uses the original spell dates from the
+\href{https://doi.org/10.15456/jae.2022320.0731102574}{Rotterdam replication archive}.
+
+Run \texttt{toehaz\_rotterdam\_forecast.do} to fit the model and produce
+the forecasts. For an offline run, pass the path to
+\texttt{datacarrotstick.csv} as its first argument. The model uses all
+17,055 spells, including those without a sanction. For prediction, the
+\texttt{if} condition selects spells with an observed first sanction.
+For those spells, \texttt{sanction\_days} measures the time from entry
+to the first sanction. Passing it to \texttt{landmark()} sets each spell's
+prediction date.
+\begin{verbatim}
+toehazmargins if sanctioned == 1, outcome(1) intervene(3) ///
+        competing(2) landmark(sanction_days) horizons(365) per(100)
+\end{verbatim}
+Here \texttt{competing(2)} ends the chance of a paid-work exit from this
+spell once another exit occurs. The outcome is the destination recorded
+at exit. Neither forecast requires a year of observed follow-up. For 925
+spells the one-year horizon falls after the archive closes on 1 September
+2003. Both arms include those spells and use the fitted exit rates for
+the full 365 days. This specification has no calendar-time effects, so it
+uses the same rates for a given age, spell duration and sanction status
+on either side of the archive closing date.
+
+\subsection*{From exit rates to a fixed-horizon risk}
+Think of adding up the chances of a paid-work exit day by day. At each
+time, multiply the probability of still being on welfare by the fitted
+rate of exit to paid work. Both exit rates determine the first quantity.
+Either kind of exit removes the recipient from the spell. Add these
+contributions over the year, using the rates for each policy in turn.
+The cumulative-incidence formula below gives the continuous-time
+calculation and extends it to models with frailty.
+
+In general, let $a$ be a spell's calendar entry date and $L$ the time
+from entry to its prediction date (the landmark). The forecast window is $(L,L+h]$. Ordinary
+forecasts start after the events recorded at $a+L$. The paired sanction
+forecasts start immediately before those events. In a frailty model, the
+history available at that instant determines the weights given to the
+person's possible frailty types. Both policies use those same weights.
+When prediction starts at an observed sanction, its date selects the
+starting point. In both arms the type weights use the history just
+before it. The sanction itself supplies no additional evidence about
+the recipient's type in either forecast. A first-event forecast requires the target
+and its competitors to be event-free at the chosen starting instant. A
+process already permanently closed has zero future intensity. Its earlier
+exposure still informs the type weights.
 
 For person $i$, truncate the exposure and event counts of every observed
-spell at the common calendar date $a+L$ and at its own effective endpoint.
-Denote these totals by $H_{ij}(a+L)$ and $D_{ij}(a+L)$ in the notation of
-Section~\ref{sec:lik}. Bayes' rule gives the type weights
+spell at the forecast spell's calendar date $a+L$ and at its own
+effective endpoint.
+For ordinary forecasts, denote these totals by $H_{ij}(a+L)$ and
+$D_{ij}(a+L)$ in the notation of Section~\ref{sec:lik}. Bayes' rule
+gives the type weights
 \[
  w_{im}(a+L)\ \propto\ p_m\exp\!\left[
  \sum_j D_{ij}(a+L)v_j(m)-\sum_j H_{ij}(a+L)e^{v_j(m)}\right].
@@ -724,6 +829,12 @@ With a known future rate schedule for type $m$, the cumulative incidence is
      S_{im}(s)\theta_{ij}(L+s\mid m)\,ds .
 \end{aligned}
 \]
+In the Rotterdam forecast $C$ contains both exits, $S$ is the probability
+of still receiving welfare in the current spell, and $j$ denotes exit
+recorded as paid work. Evaluate the two rates with the sanction active
+for the immediate arm and inactive for the deferred arm. With
+\texttt{frailty(none)}, the sum over types has a single term.
+
 If intermediate modeled events change the rates, the integrand for each
 type is the expected target intensity times the indicator that all endpoints
 are still event-free, under that type's joint transition process.
@@ -747,7 +858,14 @@ Each spell still uses its own posterior and its own posterior derivatives.
 Fitted clocks, external schedules or trigger stops that require separate
 event times are evaluated with the corresponding time-dependent rates.
 
-\subsection*{One future intermediate event}
+\subsection*{Counting target events after an intermediate event}
+Some outcomes remain possible after an intermediate event. In the separate
+simulated account example below, an account can still cancel after its
+order ships. For each possible dispatch date,
+the command uses the appropriate post-dispatch cancellation rates for
+the time remaining to the forecast horizon. Histories with earlier dispatch generally
+spend longer at those rates.
+
 Fix a frailty type and suppose that the target is the only absorbing
 endpoint. In an intervention arm the chosen event is forced at the
 landmark or suppressed through the horizon. Suppose one intermediate
@@ -815,9 +933,11 @@ is ineligible even at $L=0$. Only incident failures strictly before $L$ enter
 its event counts, including in other spells of the same subject. The forced
 event comes first at $L$, without an event-density factor in the common
 posterior. All remaining transitions follow their arm-specific fitted
-intensities and closure rules. Future recorded event dates play no role. With $n$ eligible spells,
+intensities and closure rules. The timing of each future modeled event
+comes from those rates. Write $L_i$ for spell $i$'s elapsed time from
+entry to its prediction date. With $n$ eligible spells,
 \[
- R^a(h)=n^{-1}\sum_{i,m} w_{im}((a_i+L)^-)F^a_{ijm}(h),\quad
+ R^a(h)=n^{-1}\sum_{i,m} w_{im}((a_i+L_i)^-)F^a_{ijm}(h),\quad
  D(h)=R^{\mathrm{now}}(h)-R^{\mathrm{defer}}(h).
 \]
 Here $a_i$ denotes the spell's calendar origin. Stack the two risks and
@@ -828,7 +948,7 @@ also requires a valid intervention and identifying assumptions about
 assignment, common support and the stability of the remaining intensities
 and latent-type distribution under intervention.
 
-\subsection*{Worked intervention with a nonterminal closure}
+\subsection*{The fitted account model and all cancellations}
 Run \texttt{toehaz\_intervention\_example.do} to generate the account
 histories. Dispatch (equation 1) ends eligibility for an invitation
 (equation 3). A cancellation (equation 2) is counted even after dispatch.
