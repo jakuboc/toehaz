@@ -23,13 +23,10 @@ net install mlad, from("https://raw.githubusercontent.com/jakuboc/mlad/main") re
 net install toehaz, from("https://raw.githubusercontent.com/jakuboc/toehaz/main") replace
 ```
 
-The prediction fix for version 0.7.2 is tagged `v0.7.2-prediction-fix`.
-After updating in an open Stata session, run `discard`. Type
-`which toehazmargins` to check for the words `prediction fix` in the
-version header. You can restore an existing fit and rerun your prediction
-command. For offline installation, extract the tagged ZIP and point
+After updating in an open Stata session, run `discard` before restoring a
+saved fit and rerunning predictions. For offline installation, extract the ZIP and point
 `net install toehaz, from("...") replace` at the directory containing
-`toehaz.pkg`. [Download 0.7.2 with the prediction fix](https://github.com/jakuboc/toehaz/archive/refs/tags/v0.7.2-prediction-fix.zip)
+`toehaz.pkg`. [Download version 0.7.2](https://github.com/jakuboc/toehaz/archive/refs/tags/v0.7.2-prediction-fix.zip)
 
 ## Rotterdam welfare spells
 
