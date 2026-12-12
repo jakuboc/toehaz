@@ -5,7 +5,7 @@ The separate toehaz_example.do reproduces the men's Table II baseline.
 
 Article: van der Klaauw and van Ours (2013), doi:10.1002/jae.1265
 Replication data: https://doi.org/10.15456/jae.2022320.0731102574
-Requires toehaz 0.7.2 and mlad. Pass datacarrotstick.csv as the optional
+Requires toehaz 0.7.2 or later and mlad. Pass datacarrotstick.csv as the
 first argument to run offline. This do-file replaces the data in memory.
 */
 version 16.1

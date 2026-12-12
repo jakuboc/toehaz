@@ -7,7 +7,7 @@
 
 \title{Timing-of-events models with \texttt{toehaz}}
 \author{}
-\date{Technical companion to version 0.7.2\\10 December 2026}
+\date{Technical companion, version 0.8.0\\12 December 2026}
 
 \begin{document}
 
@@ -289,6 +289,9 @@ exact sums of width times rate. Repeated combinations of time bands and, when
 applicable, duration-interaction covariates can share a calculation. Baseline
 regressors in \texttt{x1()}, including factor indicators, remain in each subject's
 linear predictor. Calendar effects do not require a subject-by-period rectangle.
+For time-invariant log rate $b$ and exposure $y>0$ the integrated hazard
+is $\exp(b+\log y)$. Zero exposure contributes zero. An overlap term uses
+the two existing activity indicators on the same intervals.
 \section{Mixing probabilities and frailty correlation}\label{sec:mix}
 Each hazard has two support values for the latent log rate, $v_{ja}$ and
 $v_{jb}$. Since $\mu_j$ absorbs the level, the command sets $v_{ja}=0$ and
@@ -418,11 +421,45 @@ releases the frozen slopes and estimates all parameters subject to the original
 constraints. The reported covariance comes from that final model.
 
 \section{Optimization and inference}\label{sec:infer}
-\texttt{mlad} supplies the likelihood and its JAX derivatives to Stata's
-maximizer. With \texttt{frailty(none)} the log likelihood is additive across
-hazards, so its unrestricted Hessian is assembled from hazard-specific AD
-blocks. The joint mixture uses the derivatives of the log of the sum in
-equation~\eqref{eq:mix}.
+Stata maximizes the observed likelihood through \texttt{mlad}. Version
+1.3.4 adds the optional \texttt{mlad\_evaluator} interface. For each fit,
+\texttt{toehaz} supplies the analytical gradient, observed Hessian and
+subject scores. JAX compiles these formulas on first use and reuses the
+code for compatible batches. With \texttt{mlad} 1.3.3, estimation uses
+automatic differentiation.
+
+Line searches and Newton steps use the same scalar log likelihood,
+with the same order of summation. The evaluator reuses the last value
+when coefficients are unchanged and computes derivatives only on request.
+
+\subsection*{Derivatives of the integrated likelihood}
+Let $\vartheta$ collect all fitted coefficients, including the free logits.
+For person $i$ and type $m$ define
+\[
+ b_{im}=\log p_m+E_i+\sum_j
+      \{D_{ij}v_j(m)-H_{ij}\exp(v_j(m))\},
+ \quad
+ \tau_{im}=\frac{\exp b_{im}}{\sum_{n\in S}\exp b_{in}}.
+\]
+Write $u_{im}=\nabla b_{im}$ and $B_{im}=\nabla^2 b_{im}$. For a
+constant-rate interval of length $a$ with type-specific rate $\theta$
+and log-rate design vector $z=\nabla\log\theta$, exposure contributes
+$-a\theta z$ to $u_{im}$ and $-a\theta zz'$ to $B_{im}$. A failure adds
+the design vector at the endpoint to the score. The log share contributes
+the derivatives of $\log p_m$ under the fitted mixing model.
+
+The score of $\log L_i$ is the posterior mean
+$\bar u_i=\sum_m\tau_{im}u_{im}$. Differentiating this mean gives
+\[
+ \nabla^2\log L_i
+ =\sum_m\tau_{im}B_{im}
+  +\sum_m\tau_{im}(u_{im}-\bar u_i)(u_{im}-\bar u_i)'.
+\]
+The second term accounts for the change in type probabilities when the
+parameters change. It vanishes for a pooled fit. With independent frailty
+the likelihood factors by hazard, and with restricted joint support the
+sums use only the retained types. A person's spells enter these calculations
+together, before the posterior mean and covariance are taken.
 
 \subsection*{Starting and restarting}
 The default method seeds each reference log rate from observed failures divided
@@ -444,7 +481,7 @@ weights can reveal local maxima. Near-empty cells and nearly coincident
 supports can make the Hessian poorly conditioned.
 
 \subsection*{Observed information and the sandwich}
-Let $\vartheta$ collect the coefficients and use free coordinates $\xi$ under
+Use free coordinates $\xi$ under
 linear restrictions, so $\vartheta=\vartheta_0+T\xi$. For the unrestricted
 case $T$ is the identity. At the final estimates write $s_i=\partial\log
 L_i/\partial\xi$ and $J=-\partial^2\ell/\partial\xi\,\partial\xi'$.
@@ -559,9 +596,10 @@ sets the displayed confidence level (Stata's configured level by default).
 
 \section{Worked fits and stored results}\label{sec:results}
 Use Stata 16.1 or later with a configured Python environment containing
-JAX, NumPy and SciPy, together with the \texttt{mlad} fork.
-The fork's direct subject scores support robust and clustered inference.
-The installation commands are in the \href{https://github.com/jakuboc/toehaz}{repository}.
+JAX, NumPy and SciPy. Install the \href{https://github.com/jakuboc/mlad}{\texttt{mlad} fork}
+(version 1.3.4 or later for analytical derivatives) and then
+\texttt{toehaz}. The installation commands are in the
+\href{https://github.com/jakuboc/toehaz}{repository}.
 
 \subsection*{Rotterdam welfare spells}
 The default do-file, \texttt{toehaz\_example.do}, reproduces the men's
@@ -645,11 +683,10 @@ mixture also returns the scalar \texttt{e(rho)}. With \texttt{support()},
 \texttt{e(cells)} lists the retained cells, \texttt{e(reference)} names the
 reference cell, \texttt{e(points)} counts the retained cells, and
 \texttt{e(gaps)} records the hazard-specific log-rate differences.
-\item[Follow-up.] The number of effective failures in hazard 1 is given by
-\texttt{e(events1)}. For this hazard, \texttt{e(shortened1)} counts spell rows
-whose follow-up was shortened and
-\texttt{e(segments1)} counts positive-width exposure intervals. Replace
-the suffix 1 by the hazard number for the other equations.
+\item[Follow-up.] For hazard 1, \texttt{e(events1)}, \texttt{e(shortened1)}
+and \texttt{e(segments1)} count effective failures, spells with shortened
+follow-up and positive exposure intervals, respectively. Replace 1 with
+the relevant hazard number.
 \item[Inference.] \texttt{e(V\_modelbased)} retains the model-based covariance
 with direct sandwich inference. Clustered fits also record the number of
 groups in \texttt{e(N\_clust)} and their identifier in \texttt{e(clustvar)}.
@@ -661,34 +698,27 @@ and numbered options.
 \end{description}
 
 \subsection*{Sample and band checks}
-The command applies \texttt{if}/\texttt{in} and excludes rows with missing durations,
-indicators, required covariates, origin or specified subject or cluster ID.
-It requires failures and positive exposure in every hazard. For each
-duration, calendar or trigger grid, each band, including its reference, needs
-observed exposure and failures. If a band fails the check, inspect the
-effective risk window and counts before combining neighboring bands.
-For a requested shift interaction the estimator also checks exposure and
-failures in each joint state and whether the overlap column is independent
-of the other fitted log-rate terms. An identifying constraint can resolve
-a missing state or an exact dependency. Predictions in that state then
-rely on the restriction. For example, fixing $\gamma_j=0$ imposes additive
-log-rate shifts in the overlap. In equation 1, use
+After applying \texttt{if}/\texttt{in}, the command excludes rows missing
+required durations, indicators, covariates, origins or subject or cluster
+identifiers. Each hazard and each duration, calendar or trigger band,
+including the reference, needs exposure and failures. Inspect the risk
+window and counts before combining bands.
+For a shift interaction the estimator checks exposure and failures in each
+joint state and tests the overlap column for collinearity. A constraint
+can resolve a missing state or an exact dependency. Predictions then rely
+on that restriction. For additive log-rate shifts in the overlap, set
+$\gamma_j=0$. In equation 1, use
 \texttt{constraint define 1 [postjoint1]\_cons = 0} and add
-\texttt{constraints(1)} to the fit. Postestimation with an earlier preview
-fit containing an overlap term requires refitting to run these checks.
+\texttt{constraints(1)} to the fit. If an older fit with an overlap term
+predates these checks, refit it before postestimation.
 
 
 \subsection*{Implementation files}
-The wrapper \texttt{toehaz.ado} passes the data to the likelihood evaluator
-in \texttt{toehaz\_ll.py}. The files \texttt{toehaz\_em.py} and
-\texttt{toehaz\_em\_setup.py} implement the warm-up. The \texttt{tests/}
-directory includes checks of the likelihood, event ordering, and constrained
-starting values. An equation whose rate is constant over a spell uses one
-exposure per spell. For positive exposure $y$ and time-invariant log rate
-$b$, its integrated hazard is evaluated as $\exp(b+\log y)$, with zero
-exposure contributing zero. Equations with time-varying rates use the
-positive-width intervals defined by their own cuts and triggers. An
-overlap term uses the two existing activity indicators on those intervals.
+The wrapper prepares the likelihood in \texttt{toehaz\_ll.py}. The evaluator
+in \texttt{toehaz\_derivatives.py} processes whole subjects in batches.
+The EM warm-up uses \texttt{toehaz\_em.py} and \texttt{toehaz\_em\_setup.py}.
+Tests in \texttt{tests/} compare the analytical derivatives with those
+from automatic differentiation.
 
 \clearpage
 \section{Predicting risk over a fixed horizon}\label{sec:forecast}
@@ -766,7 +796,8 @@ to the first sanction. Passing it to \texttt{landmark()} sets each spell's
 prediction date.
 \begin{verbatim}
 toehazmargins if sanctioned == 1, outcome(1) intervene(3) ///
-        competing(2) landmark(sanction_days) horizons(365) per(100)
+        competing(2) landmark(sanction_days) ///
+        horizons(365) per(100)
 \end{verbatim}
 Here \texttt{competing(2)} ends the chance of a paid-work exit from this
 spell once another exit occurs. The outcome is the destination recorded
@@ -1025,7 +1056,27 @@ factor levels and estimable covariate combinations. For ordinary margins,
 profile with the first within group, or each group with the first for a
 single profile. A ratio uses a log-scale confidence interval.
 
-For each intervention group, profile and horizon, \texttt{r(table)} gives
+\subsection*{Derivatives of the forecast}
+Changing a coefficient can change both the future risk for a given type
+and how much weight that type receives from the observed history.
+For a spell with conditional risks $F_m$, weights $w_m$ and mixture
+risk $F=\sum_m w_m F_m$, let $b_m$ denote the log share plus the log
+likelihood of the history available at the prediction date. The analytical
+gradient is
+\[
+ \nabla F=\sum_m w_m\nabla F_m
+          +\sum_m w_m(F_m-F)\nabla b_m .
+\]
+The first term includes changes in the probabilities of intermediate
+events. The second uses all relevant spells of the person. A forced
+event enters only the first term. Although the two arms start with the
+same weights, their conditional risks can differ, so the second term
+can contribute to the difference too. The command averages the gradients
+over the same spells used for the estimates. The command computes these
+derivatives at the saved coefficients even when the original fit used
+automatic differentiation.
+
+For each group, profile and horizon in a paired forecast, \texttt{r(table)} reports
 \texttt{force\_now}, \texttt{defer} and \texttt{difference}, in that order.
 \texttt{r(components)} names the components and \texttt{r(index)} identifies
 groups, profiles, components and their eligible counts. \texttt{r(J)} is the

@@ -1,5 +1,5 @@
 {smcl}
-{* version 0.7.2, 10dec2026 (prediction fix)}{...}
+{* version 0.8.0, 12dec2026}{...}
 {title:Predictions and standardized comparisons after toehaz and toehazselect}
 
 {pstd}

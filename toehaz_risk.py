@@ -4,7 +4,7 @@ import json
 import re
 from datetime import date
 from time import monotonic
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 import jax
 import jax.numpy as jnp
@@ -64,8 +64,19 @@ def _rates(linear, groups):
     )
 
 
-def landmark_parameters(b, inputs, layout):
-    """Shared equation predictors, frailty offsets, and landmark posterior."""
+class Landmark(NamedTuple):
+    linear: np.ndarray
+    rates: np.ndarray
+    shifts: np.ndarray
+    weights: np.ndarray
+    exposure: np.ndarray
+    other_exposure: Optional[np.ndarray]
+    total: np.ndarray
+    events: np.ndarray
+
+
+def _landmark(b, inputs, layout):
+    """Rates and the contributions of every spell to the type posterior."""
     x, groups, history_dt, _, events, _, _, *other = inputs
     cols, eqs, coef, neq, bits, gaps, logits, independent, _causes = layout
     linear = x @ jnp.zeros((x.shape[1], neq)).at[cols, eqs].set(b[coef])
@@ -81,26 +92,36 @@ def landmark_parameters(b, inputs, layout):
     # The common endpoint rate cancels from the posterior type probabilities.
     # Integrate each history only until its own effective endpoint or landmark.
     multiplier = jnp.exp(shifts)
-    H = (jnp.exp(rates) * history_dt).sum(axis=1)
+    exposure = jnp.exp(rates) * history_dt
+    H = exposure.sum(axis=1)
+    other_exposure = None
     if other:
         owners, covariates, bands, dt, counts = other[0]
         past = (
             jnp.zeros((len(owners), neq)).at[:, eqs].add(covariates * b[coef])
         )
-        H = H.at[owners].add((jnp.exp(_rates(past, bands)) * dt).sum(axis=1))
+        other_exposure = jnp.exp(_rates(past, bands)) * dt
+        H = H.at[owners].add(other_exposure.sum(axis=1))
         events = jnp.asarray(events).at[owners].add(counts)
     weights = jax.nn.softmax(
         logmass + events @ shifts.T - H @ multiplier.T, axis=1
     )
-    return linear, rates, shifts, weights
+    return Landmark(
+        linear, rates, shifts, weights, exposure, other_exposure, H, events
+    )
 
 
-def cumulative_risk(b, inputs, layout, survival=False):
-    """First-event probability or survival under a known hazard schedule."""
-    _, rates, shifts, weights = landmark_parameters(b, inputs, layout)
-    _, _, _, future_dt, _, horizon_mask = inputs[:6]
-    causes = layout[-1]
-    logh = rates[:, :, causes, None] + shifts.T[None, None, causes, :]
+def landmark_parameters(b, inputs, layout):
+    """Shared equation predictors, frailty offsets, and landmark posterior."""
+    return _landmark(b, inputs, layout)[:4]
+
+
+def _intervals(history, inputs, causes):
+    """Total integrated hazards and cause fractions by time and type."""
+    logh = (
+        history.rates[:, :, causes, None]
+        + history.shifts.T[None, None, causes, :]
+    )
     active = inputs[6][:, None, :, None]
     any_open = active.any(axis=2)
     # A row with all causes closed has zero risk and zero derivative.
@@ -110,13 +131,13 @@ def cumulative_risk(b, inputs, layout, survival=False):
         jnp.where(any_open[:, :, None, :], masked, 0.0), axis=2
     )
     interval = (
-        jnp.where(any_open, jnp.exp(total_log), 0.0) * future_dt[:, :, None]
+        jnp.where(any_open, jnp.exp(total_log), 0.0) * inputs[3][:, :, None]
     )
-    if survival:
-        # Accumulate log survival directly to retain very small tail values.
-        cumulative = jnp.einsum("ntc,nth->nhc", interval, horizon_mask)
-        return (weights[:, None, :] * jnp.exp(-cumulative)).sum(axis=2)
-    survival = jnp.exp(
+    return interval, jnp.exp(masked - total_log[:, :, None, :])
+
+
+def _left_survival(interval):
+    return jnp.exp(
         -jnp.concatenate(
             (
                 jnp.zeros_like(interval[:, :1]),
@@ -125,12 +146,21 @@ def cumulative_risk(b, inputs, layout, survival=False):
             axis=1,
         )
     )
+
+
+def cumulative_risk(b, inputs, layout, survival=False):
+    """First-event probability or survival under a known hazard schedule."""
+    history = _landmark(b, inputs, layout)
+    interval, share = _intervals(history, inputs, layout.causes)
+    horizon_mask = inputs[5]
+    if survival:
+        # Accumulate log survival directly to retain very small tail values.
+        cumulative = jnp.einsum("ntc,nth->nhc", interval, horizon_mask)
+        return (history.weights[:, None, :] * jnp.exp(-cumulative)).sum(axis=2)
     increments = (
-        survival
-        * (-jnp.expm1(-interval))
-        * jnp.exp(masked[:, :, 0] - total_log)
+        _left_survival(interval) * (-jnp.expm1(-interval)) * share[:, :, 0]
     )
-    mixed = (increments * weights[:, None, :]).sum(axis=2)
+    mixed = (increments * history.weights[:, None, :]).sum(axis=2)
     return jnp.einsum("nt,nth->nh", mixed, horizon_mask)
 
 
@@ -468,7 +498,7 @@ class RiskDesign:
                     f"Inconsistent calendar cutoffs for hazard {h}."
                 )
             self.calendar.append((cuts, [0] + [self.code[e] for e in names]))
-            # Older fits identify the reference band via the first retained cut.
+            # Older fits use the first retained cut for the reference band.
             ref = loc(f"calref{h}")
             if ref not in ("", "."):
                 first = int(ref)
@@ -508,8 +538,8 @@ class RiskDesign:
                     bounds = -np.inf, np.inf
                 else:
                     raise ValueError(
-                        "Legacy fit with one calendar period: refit or specify "
-                        "extendcalendar."
+                        "Legacy fit with one calendar period: refit or "
+                        "specify extendcalendar."
                     )
                 self.calrange.append(bounds)
         pair = [int(v) - 1 for v in loc(f"shiftinteract{h}").split()]
@@ -840,7 +870,7 @@ def forecast_parameters(beta, batch, layout, baseline):
 
 
 def forecast_sum(beta, batch, prob, slope, layout, baseline):
-    """Combine the derivatives of conditional risks and mixing weights."""
+    """Reference expression for tests against automatic differentiation."""
     lp, w = forecast_parameters(beta, batch, layout, baseline)
     increment = jnp.einsum(
         "icq,ichq->ich", lp - jax.lax.stop_gradient(lp), slope
@@ -848,19 +878,141 @@ def forecast_sum(beta, batch, prob, slope, layout, baseline):
     return jnp.einsum("ic,ich->h", w, prob + increment)
 
 
-def _totals_and_aux(beta, inputs, layout, survival=False):
-    values = cumulative_risk(beta, inputs, layout, survival).sum(axis=0)
-    return values, values
+def _schedule_score(groups, score, neq):
+    """Accumulate each log-rate sensitivity on every active fitted term."""
+    result = jnp.zeros((len(score), neq), dtype=score.dtype)
+    rows = jnp.arange(len(score))[:, None]
+    for j, group in enumerate(groups):
+        for index in group:
+            result = result.at[rows, index].add(score[:, :, j])
+    return result
+
+
+def _coefficient_score(
+    beta, batch, layout, history, prob, gaps, *, linear=None, direct=None
+):
+    """Combine the conditional forecast slope and posterior-weight change."""
+    x, groups, *_ = batch
+    cols, eqs, coef = layout[:3]
+    result = jnp.zeros_like(beta)
+    if layout.gaps.size:
+        # For a softmax posterior the response to a type's log likelihood
+        # is its posterior mass times its deviation from the mixture mean.
+        w = history.weights
+        centered = w * (prob - (w * prob).sum(axis=1, keepdims=True))
+        dm = centered.sum(axis=0)
+        logits = dm @ layout.bits if layout.independent else dm[:-1]
+        result = result.at[layout.logits].set(logits)
+
+        multiplier = jnp.exp(history.shifts)
+        dbits = centered @ layout.bits
+        dhigh = centered @ (multiplier * layout.bits)
+        gaps += (history.events * dbits - history.total * dhigh).sum(axis=0)
+        result = result.at[layout.gaps].set(gaps)
+
+        # The same person's earlier spells update the posterior but carry
+        # their own covariates, band indices and observation windows.
+        exposure_slope = -(centered @ multiplier)
+        change = history.exposure * exposure_slope[:, None, :]
+        direct = change if direct is None else direct + change
+        if history.other_exposure is not None:
+            owners, covariates, bands, _, _ = batch[7]
+            past = _schedule_score(
+                bands,
+                history.other_exposure * exposure_slope[owners, None, :],
+                layout.neq,
+            )
+            previous = (past[:, eqs] * covariates).sum(axis=0)
+            result = result.at[coef].add(previous)
+    if direct is not None:
+        change = _schedule_score(groups, direct, layout.neq)
+        linear = change if linear is None else linear + change
+    return result.at[coef].add((linear[:, eqs] * x[:, cols]).sum(axis=0))
+
+
+def _map_outputs(function, inputs, size, history):
+    """Vectorize small forecasts, limiting workspace on long schedules."""
+    exposure = history.exposure.size
+    if history.other_exposure is not None:
+        exposure += history.other_exposure.size
+    if max(size, exposure) * len(inputs[0]) > 8 * 1024**2:
+        return jax.lax.map(function, inputs)
+    return jax.vmap(function)(inputs)
+
+
+def _fixed_gradient(beta, batch, layout, survival=False):
+    """Sum analytical incidence or survival derivatives by horizon."""
+    history = _landmark(beta, batch, layout)
+    interval, share = _intervals(history, batch, layout.causes)
+    if not survival:
+        target = _left_survival(interval) * share[:, :, 0]
+        increments = target * (-jnp.expm1(-interval))
+        end_rate = target * jnp.exp(-interval) * interval
+        first = (jnp.arange(len(layout.causes)) == 0)[None, None, :, None]
+
+    def horizon(value):
+        included = value[0][:, :, None]
+        if survival:
+            prob = jnp.exp(-(interval * included).sum(axis=1))
+            effect = -prob[:, None, :] * interval * included
+            score = share * effect[:, :, None, :]
+        else:
+            current = increments * included
+            prob = current.sum(axis=1)
+            # Changing a rate changes both the current event allocation
+            # and survival into every strictly later interval.
+            tail = jnp.cumsum(current[:, :0:-1], axis=1)[:, ::-1]
+            later = jnp.concatenate((tail, jnp.zeros_like(current[:, :1])), 1)
+            effect = end_rate * included - interval * later
+            score = current[:, :, None, :] * (first - share)
+            score += share * effect[:, :, None, :]
+
+        weighted = score * history.weights[:, None, None, :]
+        direct = (
+            jnp.zeros_like(history.rates)
+            .at[:, :, layout.causes]
+            .set(weighted.sum(axis=3))
+        )
+        gaps = jnp.zeros(len(batch[1]), dtype=beta.dtype)
+        if layout.gaps.size:
+            direct_gaps = jnp.einsum(
+                "ntkc,ck->k", weighted, layout.bits[:, layout.causes]
+            )
+            gaps = gaps.at[layout.causes].set(direct_gaps)
+        jac = _coefficient_score(
+            beta, batch, layout, history, prob, gaps, direct=direct
+        )
+        return jac, (history.weights * prob).sum()
+
+    masks = jnp.moveaxis(batch[5], 2, 0)
+    return _map_outputs(horizon, (masks,), share.size, history)
+
+
+def _forecast_gradient(beta, batch, prob, slope, layout, baseline):
+    """Map the integrated model's exact rate slopes to Stata coefficients."""
+    history = _landmark(beta, batch, layout)
+
+    def component(values):
+        p, dp = values
+        weighted = history.weights[:, :, None] * dp
+        linear = weighted.sum(axis=1)
+        gaps = (weighted[:, :, baseline] * layout.bits).sum(axis=(0, 1))
+        return _coefficient_score(
+            beta, batch, layout, history, p, gaps, linear=linear
+        )
+
+    values = (jnp.moveaxis(prob, 2, 0), jnp.moveaxis(slope, 2, 0))
+    return _map_outputs(
+        component, values, slope.size // prob.shape[2], history
+    )
 
 
 # Profiles share compiled functions. Coefficients, indices, and observations
 # are run-time arguments, including when another fit has the same shapes.
 _forward = jax.jit(cumulative_risk, static_argnames=("survival",))
-_gradient = jax.jit(
-    jax.jacrev(_totals_and_aux, has_aux=True), static_argnames=("survival",)
-)
+_gradient = jax.jit(_fixed_gradient, static_argnames=("survival",))
 _parameters = jax.jit(forecast_parameters)
-_derivatives = jax.jit(jax.jacrev(forecast_sum))
+_derivatives = jax.jit(_forecast_gradient)
 
 
 def run():

@@ -117,6 +117,11 @@ class SparseMap:
     def __call__(self, x):
         return _matmul.bind(x, *self.buffers, shape=self.shape)
 
+    def transpose(self, x):
+        return _matmul.bind(
+            x, *self.buffers[3:], *self.buffers[:3], shape=self.shape[::-1]
+        )
+
 
 def operators(eq, design, wrap):
     """Build sparse products for suitable baseline and exposure matrices."""

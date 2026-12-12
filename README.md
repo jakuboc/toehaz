@@ -16,16 +16,16 @@ Use `predict` for individual spells and `toehazmargins` for standardized risks, 
 
 ## Install
 
-Version 0.7.2 adds `entryactive#()` for first events already active at spell entry.
-
-In Stata 16.1 or later with Python, JAX, NumPy, and SciPy configured, run
+Version 0.8.0 supplies analytical derivatives for estimation, support selection and prediction. Install both packages in a fresh Stata 16.1 or later session with Python, JAX, NumPy and SciPy configured.
 
 ```stata
 net install mlad, from("https://raw.githubusercontent.com/jakuboc/mlad/main") replace
 net install toehaz, from("https://raw.githubusercontent.com/jakuboc/toehaz/main") replace
+which mlad_ll
+which toehaz
 ```
 
-Use `which toehaz` to check for version 0.7.2. When updating in an open Stata session, run `discard` before fitting or restoring estimates. For offline installation, download the source ZIP, extract it, and point `net install toehaz, from("...") replace` at the directory containing `toehaz.pkg`. [Download version 0.7.2](https://github.com/jakuboc/toehaz/archive/refs/tags/v0.7.2.zip)
+Check for `mlad` 1.3.4 and `toehaz` 0.8.0 or later. Existing commands need no changes. For offline installation, extract the [mlad 1.3.4 ZIP](https://github.com/jakuboc/mlad/archive/refs/tags/v1.3.4.zip) and the [toehaz 0.8.0 ZIP](https://github.com/jakuboc/toehaz/archive/refs/tags/v0.8.0.zip). In each `net install` command, replace the URL with the local directory containing the corresponding `.pkg` file.
 
 ## Rotterdam welfare spells
 
@@ -153,4 +153,4 @@ matrix list e(search)
 - `startmethod(em)` fits the pooled hazards once, then updates the hazard intercepts, frailty supports, and mixing probabilities for up to 20 EM steps before full maximum likelihood. It supports joint and independent frailty and honors Stata’s linear constraints. Use `emsteps(#)` to change the limit and `matrix list e(em_history)` to inspect the warm-up. It defaults to one start.
 - `constraints(1 2)` applies numbered Stata linear restrictions. The default iteration log shows the log likelihood. Add `trace` to see the coefficient vector at each iteration, or use `nolog` to suppress the log. Use `notable` to keep the iteration log and display the coefficient table later by typing `toehaz`.
 
-Estimation uses `mlad` with a JAX gradient and Hessian. Both `vce(robust)` and `vce(cluster groupvar)` require a version of `mlad` supporting `scoretype(direct)`, as in the 1.3.0 fork. See `help toehaz` for the full syntax, risk-set rules, and stored results.
+`mlad` 1.3.4 calls the log likelihood, analytical gradient, observed Hessian and subject scores supplied by `toehaz`. JAX compiles these formulas and reuses them across compatible batches. Standard errors still use the fitted information and the requested covariance estimator. The selector and prediction routines also use explicit gradients. With `mlad` 1.3.3, the estimation step falls back to automatic differentiation. See `help toehaz` for the full syntax, risk-set rules, and stored results.

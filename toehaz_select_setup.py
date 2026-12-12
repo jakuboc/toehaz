@@ -7,6 +7,7 @@ from time import monotonic
 import jax
 import jax.numpy as jnp
 import numpy as np
+from jax.ops import segment_sum
 
 import toehaz_em_setup as setup
 import toehaz_ll as ll
@@ -59,11 +60,15 @@ def mlad_setup_design(data, design):
     _show("Evaluating the initial pooled likelihood and derivatives")
 
 
-def _sparse_operator(matrix):
-    """Sparse linear map with its exact transpose for JAX reverse-mode AD."""
-    transpose = matrix.T.tocsr()
+class _SearchMap:
+    """Sparse products for older JAX releases without the extension API."""
 
-    def matvec(a, x):
+    def __init__(self, matrix):
+        self.matrix = matrix
+        self.transposed = matrix.T.tocsr()
+
+    @staticmethod
+    def _multiply(a, x):
         out = jax.ShapeDtypeStruct((a.shape[0],), x.dtype)
 
         def multiply(v):
@@ -71,18 +76,11 @@ def _sparse_operator(matrix):
 
         return jax.pure_callback(multiply, out, x)
 
-    @jax.custom_vjp
-    def apply(x):
-        return matvec(matrix, x)
+    def __call__(self, x):
+        return self._multiply(self.matrix, x)
 
-    def forward(x):
-        return matvec(matrix, x), None
-
-    def backward(_, cotangent):
-        return (matvec(transpose, cotangent),)
-
-    apply.defvjp(forward, backward)
-    return apply
+    def transpose(self, x):
+        return self._multiply(self.transposed, x)
 
 
 def _search_operators(data, design):
@@ -92,11 +90,96 @@ def _search_operators(data, design):
     if toehaz_sparse.FULL_AD:
         # The matrices are already part of M, passed to JIT as sample data.
         return None
-    # Older JAX releases can still use reverse-only products during the search.
     return [
-        toehaz_sparse.operators(eq, X, _sparse_operator)
+        toehaz_sparse.operators(eq, X, _SearchMap)
         for eq, X in zip(equations, design[1:])
     ]
+
+
+def _time_score(eq, bands, covars, weight):
+    """Sum a residual per active band, including duration-specific slopes."""
+    count = eq["terms"].size
+    intercepts = sum(segment_sum(weight, band, count + 1) for band in bands.T)[
+        1:
+    ]
+    if covars is None:
+        return intercepts
+    duration = eq["duration_terms"].size
+    slopes = segment_sum(weight[:, None] * covars, bands[:, 0], duration + 1)[
+        1:
+    ]
+    first = jnp.column_stack((slopes, intercepts[:duration]))
+    return jnp.concatenate((first.ravel(), intercepts[duration:]))
+
+
+def _cell_exposure(eq, parts, weights, integral):
+    """Apply the transpose of the cached exposure map at fitted rates."""
+    safe, xb, intercept, interaction = parts
+    count = len(eq["cell_bands"])
+    segment, owner = eq["segment"], eq["owner"]
+
+    def factored():
+        effects = intercept if interaction is None else intercept + interaction
+        by_spell = weights * jnp.exp(xb)
+        if integral is None:
+            total = segment_sum(eq["width"] * by_spell[owner], segment, count)
+        else:
+            total = integral.transpose(by_spell)
+        return total * jnp.exp(effects)
+
+    def combined():
+        rates = ll._combined_rates(xb, eq, intercept, interaction)
+        used = eq["width"] * rates * weights[owner]
+        return segment_sum(used, segment, count)
+
+    return jax.lax.cond(safe, factored, combined)
+
+
+def _weighted_score(weights, exposure, parts, design, data, operators):
+    """Evaluate the profile score after optimizing the cell probabilities."""
+    if "spell_owner" in data:
+        weights = weights[data["spell_owner"]]
+    equations = ll._equations(data)
+    baseline, timing = [], []
+    start = len(equations) + 1
+    for j, eq in enumerate(equations):
+        product, integral = (
+            (eq.get("baseline_product"), eq.get("exposure_product"))
+            if operators is None
+            else operators[j]
+        )
+        w = weights[:, j]
+        d = eq["fail"].astype(w.dtype)
+        residual = d - w * exposure[j]
+        baseline.append(
+            design[j + 1].T @ residual
+            if product is None
+            else product.transpose(residual)
+        )
+        if "log_time" in eq:
+            continue
+
+        # A failure on a cut can belong to a different band from the final
+        # positive exposure. Use the actual endpoint in the likelihood.
+        if "cell_bands" in eq:
+            bands = eq["cell_bands"]
+            events = segment_sum(d, eq["endpoint"], len(bands))
+            used = _cell_exposure(eq, parts[j], w, integral)
+            timing.append(
+                _time_score(eq, bands, eq.get("cell_covars"), events - used)
+            )
+        else:
+            covars = segment_covars = None
+            if eq["duration_terms"].size and design[start].shape[1] > 1:
+                covars = design[start][:, :-1]
+                segment_covars = covars[eq["owner"]]
+            events = _time_score(eq, eq["endpoint"], covars, d)
+            used = parts[j][0] * w[eq["owner"]]
+            timing.append(
+                events - _time_score(eq, eq["segment"], segment_covars, used)
+            )
+        start += eq["terms"].size
+    return jnp.concatenate(baseline + timing)
 
 
 def _structural_functions(data, design, operators=None):
@@ -104,43 +187,34 @@ def _structural_functions(data, design, operators=None):
 
     def components(b, X, M):
         blocks = jnp.split(b, ends)
-        event, H, _ = ll._hazard_components(blocks, X, M, operators)
-        return event.sum(), ll.subject_totals(jnp.stack(H, axis=1), M)
+        event, H, parts = ll._hazard_components(
+            blocks, X, M, operators, return_parts=True
+        )
+        total = ll.subject_totals(jnp.stack(H, axis=1), M)
+        return event.sum(), total, H, parts
 
-    values = jax.jit(components)
+    forward = jax.jit(components)
+    values = jax.jit(lambda b, X, M: components(b, X, M)[:2])
 
-    def weighted(b, w, X, M):
-        event, H = components(b, X, M)
-        return event - (w * H).sum()
+    @jax.jit
+    def weighted(w, H, parts, X, M):
+        return _weighted_score(w, H, parts, X, M, operators)
 
-    score = jax.jit(jax.grad(weighted))
-
-    # Pass sample arrays as run-time arguments to JIT on production-sized data.
-    # Use the exact time, calendar and trigger design from mlad.
     def summary(b):
         event, H = values(b, design, data)
         return float(event), np.asarray(H)
 
-    def gradient(b, w):
-        return np.asarray(score(b, w, design, data))
-
-    # Compile the forward and reverse passes once for this design. The
-    # reverse pass consumes the posterior weights found by the simplex fit.
-    @jax.jit
-    def forward(b, X, M):
-        return jax.vjp(lambda v: components(v, X, M), b)
-
-    @jax.jit
-    def backward(pullback, w):
-        return pullback((jnp.ones((), dtype=w.dtype), -w))[0]
-
     def linearize(b):
-        (event, H), pullback = forward(b, design, data)
+        # Reuse the forward rates across trial mixtures at this same beta.
+        event, total, H, parts = forward(b, design, data)
 
         def score_at_b(w):
-            return np.asarray(backward(pullback, w))
+            return np.asarray(weighted(w, H, parts, design, data))
 
-        return float(event), np.asarray(H), score_at_b
+        return float(event), np.asarray(total), score_at_b
+
+    def gradient(b, w):
+        return linearize(b)[2](w)
 
     return summary, gradient, linearize
 

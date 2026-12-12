@@ -8,7 +8,7 @@
 \title{Selecting the support of a timing-of-events model\\
 with \texttt{toehazselect}}
 \author{}
-\date{Technical companion to version 0.7.2\\10 December 2026}
+\date{Technical companion, version 0.8.0\\12 December 2026}
 
 \begin{document}
 \maketitle
@@ -107,8 +107,21 @@ $r_{im}=p_mD_{im}/f_i$, the score for a free gap is
  =\sum_i\sum_{m\in A}r_{im}m_j
        (d^*_{ij}-e^{m_j\Delta_j}\Theta^0_{ij}).
 \end{equation}
-The structural score uses automatic derivatives of the same hazards as
-\texttt{toehaz}. Row scaling of $D_{im}$ keeps the probabilities numerically
+The structural score uses the same positive-length intervals and
+endpoint designs as \texttt{toehaz}. At optimal shares the profile score
+can be computed holding those shares fixed. In particular,
+\[
+ \nabla_\beta\ell_A=\sum_i\left[
+   \nabla_\beta E_i -
+   \sum_j\left(\sum_{m\in A} r_{im}e^{m_j\Delta_j}\right)
+   \nabla_\beta\Theta^0_{ij}\right].
+\]
+The derivative of the integrated hazard sums interval length times
+the reference rate times the log-rate design vector. For repeat spells
+the same posterior multiplier applies to all of a person's spells.
+JAX compiles the analytical score. At each trial $\beta$, the search
+reuses the hazard values when applying the weights implied by the fitted
+shares. Row scaling of $D_{im}$ keeps the probabilities numerically
 stable. Equation~\eqref{eq:kkt} checks the shares conditional on the fitted
 rates. The joint likelihood can have several local maxima.
 
@@ -213,9 +226,16 @@ controls independent restarts on the largest candidate.
 The selector passes the occupied cells, starting estimates, structural
 restrictions, and constraints for fixed gaps to \texttt{toehaz, support(...)}.
 The last occupied cell in grid order is the log-odds reference.
-\texttt{mlad} supplies the gradient and Hessian. \texttt{vce(cluster group)}
-aggregates subject scores by cluster. Standard errors condition on the
-chosen support and fixed gaps, omitting uncertainty from selection.
+The final fit optimizes the retained logits jointly with the other free
+parameters. Both the pooled fit and the selected fit use the ordinary
+\texttt{toehaz} estimator. With \texttt{mlad} 1.3.4 or later, it supplies the
+analytical score and observed Hessian described in the \texttt{toehaz}
+companion. With \texttt{mlad} 1.3.3, these fits use automatic differentiation.
+The scalar objective is the same for line searches and derivative requests.
+The Hessian includes the posterior covariance of the conditional scores.
+\texttt{vce(cluster group)} aggregates subject scores by cluster.
+Standard errors condition on the chosen support and fixed gaps, omitting
+uncertainty from selection.
 
 \section{Selecting among the Rotterdam types}
 The men's baseline of van der Klaauw and van Ours \cite{rotterdam}
@@ -267,7 +287,9 @@ its fitted shifts without contributing an event density to the posterior.
 Spells already in that state at entry are ineligible in both arms, including
 at $L=0$. They can contribute to forecasts of a different target.
 Each arm integrates other relevant future events under its own fitted
-transition rates. With $g_a=\partial R_a/\partial\theta$ a row gradient
+transition rates. The analytical derivative of each standardized risk
+includes changes in both the conditional forecasts and the weights based
+on the observed history. With $g_a=\partial R_a/\partial\theta$ a row gradient
 in all fitted parameters, the variance of $R_{\rm now}-R_{\rm defer}$ is
 $(g_{\rm now}-g_{\rm defer})\widehat V(g_{\rm now}-g_{\rm defer})'$.
 The pointwise intervals use the final fit's covariance, including
@@ -344,6 +366,7 @@ Five cells attain the best likelihood within the default tolerance.
 Their positive shares imply four log odds relative to \texttt{p111}.
 
 \begin{thebibliography}{9}
+\raggedright
 \bibitem{abbring}
 Abbring, J. H., and G. J. van den Berg (2003).
 The Nonparametric Identification of Treatment Effects in Duration Models.
@@ -358,7 +381,7 @@ Kim, Y., P. Carbonetto, M. Stephens, and M. Anitescu (2020).
 A Fast Algorithm for Maximum Likelihood Estimation of Mixture Proportions
 Using Sequential Quadratic Programming. \emph{Journal of Computational
 and Graphical Statistics} 29(2), 261--273.
-DOI: \texttt{10.1080/10618600.2019.1689985}.
+\href{https://doi.org/10.1080/10618600.2019.1689985}{DOI 10.1080/10618600.2019.1689985}.
 \bibitem{rotterdam}
 van der Klaauw, B., and J. C. van Ours (2013).
 Carrot and Stick: How Re-Employment Bonuses and Benefit Sanctions

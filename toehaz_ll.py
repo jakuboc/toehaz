@@ -437,11 +437,23 @@ def _cache_cells(eq, design):
     eq["factor_limit"] = jnp.asarray(headroom / 4)
 
 
-def _cell_hazard(xb, eq, multipliers, slopes, cell_integral=None):
+def _combined_rates(xb, eq, intercept, interaction):
+    """Combine offsetting log rates before exponentiation."""
+    segment = eq["segment"]
+    log_rate = xb[eq["owner"]] + intercept[segment]
+    if interaction is not None:
+        log_rate += interaction[segment]
+    return jnp.exp(log_rate)
+
+
+def _cell_hazard(
+    xb, eq, multipliers, slopes, cell_integral=None, *, return_parts=False
+):
     bands = eq["cell_bands"]
     intercept = multipliers[bands].sum(axis=1)
     segment, endpoint, owner = eq["segment"], eq["endpoint"], eq["owner"]
     effects = intercept
+    interaction = None
     log_end = xb + intercept[endpoint]
     if slopes is not None:
         interaction = (eq["cell_covars"] * slopes[bands[:, 0]]).sum(axis=1)
@@ -466,21 +478,22 @@ def _cell_hazard(xb, eq, multipliers, slopes, cell_integral=None):
         return jnp.exp(xb) * total
 
     def combined():
-        log_rate = xb[owner] + intercept[segment]
-        if slopes is not None:
-            log_rate += interaction[segment]
-        return integrate(jnp.exp(log_rate))
+        return integrate(_combined_rates(xb, eq, intercept, interaction))
 
     limit = eq["factor_limit"]
     safe = jnp.all(jnp.abs(xb) < limit) & jnp.all(jnp.abs(effects) < limit)
     if slopes is not None:
         safe &= jnp.all(jnp.abs(intercept) < limit)
-    return eq["fail"] * log_end, lax.cond(safe, factored, combined)
+    result = eq["fail"] * log_end, lax.cond(safe, factored, combined)
+    if return_parts:
+        return (*result, (safe, xb, intercept, interaction))
+    return result
 
 
-def _hazard(xb, beta, design, eq, cell_integral=None):
+def _hazard(xb, beta, design, eq, cell_integral=None, *, return_parts=False):
     if "log_time" in eq:
-        return eq["fail"] * xb, jnp.exp(xb + eq["log_time"])
+        result = eq["fail"] * xb, jnp.exp(xb + eq["log_time"])
+        return (*result, ()) if return_parts else result
 
     # Each time equation ends with its intercept. Duration equations may
     # also carry slopes, with exactly the same design in each later band.
@@ -494,7 +507,14 @@ def _hazard(xb, beta, design, eq, cell_integral=None):
             [jnp.zeros_like(beta[0][:-1])] + [b[:-1] for b in beta[:ndur]]
         )
     if "cell_bands" in eq:
-        return _cell_hazard(xb, eq, multipliers, slopes, cell_integral)
+        return _cell_hazard(
+            xb,
+            eq,
+            multipliers,
+            slopes,
+            cell_integral,
+            return_parts=return_parts,
+        )
     log_end = xb + multipliers[eq["endpoint"]].sum(axis=1)
     owner = eq["owner"]
     log_rate = xb[owner] + multipliers[eq["segment"]].sum(axis=1)
@@ -503,13 +523,15 @@ def _hazard(xb, beta, design, eq, cell_integral=None):
         # Duration is the first band column. Only select the active slopes.
         log_end += (covars * slopes[eq["endpoint"][:, 0]]).sum(axis=1)
         log_rate += (covars[owner] * slopes[eq["segment"][:, 0]]).sum(axis=1)
+    contributions = eq["width"] * jnp.exp(log_rate)
     total = segment_sum(
-        eq["width"] * jnp.exp(log_rate),
+        contributions,
         owner,
         num_segments=xb.size,
         indices_are_sorted=True,
     )
-    return eq["fail"] * log_end, total
+    result = eq["fail"] * log_end, total
+    return (*result, (contributions,)) if return_parts else result
 
 
 def _scaled_exposure(exposure, shift):
@@ -523,33 +545,53 @@ def _scaled_exposure(exposure, shift):
     return jnp.where(positive, jnp.where(finite, value, jnp.inf), 0.0)
 
 
-def _fitted_hazard(baseline, design, terms, time_design, eq, operators=None):
+def _fitted_hazard(
+    baseline,
+    design,
+    terms,
+    time_design,
+    eq,
+    operators=None,
+    *,
+    return_parts=False,
+):
     if operators is None:
         operators = (eq.get("baseline_product"), eq.get("exposure_product"))
     product, integral = operators
     xb = design @ baseline if product is None else product(baseline)
-    return _hazard(xb, terms, time_design, eq, integral)
+    return _hazard(
+        xb, terms, time_design, eq, integral, return_parts=return_parts
+    )
 
 
-def _hazard_components(beta, X, M, operators=None):
-    """Return each subject's summed event log rates and exposure by hazard."""
+def _hazard_components(beta, X, M, operators=None, *, return_parts=False):
+    """Return each spell's event log rates, exposures and next block index.
+
+    With return_parts, replace the index by the rate components needed for
+    the selector score once its fitted posterior weights become available.
+    """
     equations = _equations(M)
     start = len(equations)
-    events, exposures = [], []
+    events, exposures, parts = [], [], []
     for j, eq in enumerate(equations):
         stop = start + eq["terms"].size
         ops = None if operators is None else operators[j]
-        event, exposure = _fitted_hazard(
+        result = _fitted_hazard(
             beta[j],
             X[j + 1],
             beta[start:stop],
             X[start + 1 : stop + 1],
             eq,
             ops,
+            return_parts=return_parts,
         )
-        events.append(event)
-        exposures.append(exposure)
+        events.append(result[0])
+        exposures.append(result[1])
+        if return_parts:
+            parts.append(result[2])
         start = stop
+    if return_parts:
+        return sum(events), exposures, parts
     return sum(events), exposures, start
 
 
@@ -671,3 +713,10 @@ def python_hessian(beta, X, wt, M):
         start = stop
     order = np.concatenate(baseline_order + time_order)
     return block_diag(*blocks)[np.ix_(order, order)]
+
+
+def mlad_evaluator(beta, X, wt, M):
+    """Compile the analytical evaluator against the prepared risk intervals."""
+    from toehaz_derivatives import Evaluator
+
+    return Evaluator(beta, X, wt, M, _equations(M), python_ll)

@@ -1,4 +1,4 @@
-*! version 0.7.1 10dec2026
+*! version 0.8.0 12dec2026
 program define _toehaz_runtime
         version 16.1
         args engine
@@ -40,9 +40,9 @@ def _toehaz_check_runtime():
 
     directory = Path(Macro.getLocal("engine")).expanduser().resolve().parent
     modules = (
-        "toehaz_design", "toehaz_em", "toehaz_em_setup", "toehaz_future",
-        "toehaz_ll", "toehaz_risk", "toehaz_search", "toehaz_select_setup",
-        "toehaz_sparse", "toehaz_states",
+        "toehaz_derivatives", "toehaz_design", "toehaz_em", "toehaz_em_setup",
+        "toehaz_future", "toehaz_ll", "toehaz_risk", "toehaz_search",
+        "toehaz_select_setup", "toehaz_sparse", "toehaz_states",
     )
     sources = {name: directory / (name + ".py") for name in modules}
     signature = []

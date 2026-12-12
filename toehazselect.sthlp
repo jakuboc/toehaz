@@ -1,5 +1,5 @@
 {smcl}
-{* version 0.7.2, 10dec2026}{...}
+{* version 0.8.0, 12dec2026}{...}
 {title:toehazselect}
 
 {pstd}
@@ -73,11 +73,12 @@ locations and support combinations can reach local maxima. Results describe
 the best converged fits found.
 
 {pstd}
-During the search, automatic differentiation reuses the hazard values from
-the current evaluation to obtain the score after the mixing shares are fitted.
-On supported CPUs, the pooled fit, search and final {cmd:mlad} refit can use
-sparse products for baseline covariates and exposure intervals. {cmd:mlad}
-differentiates these products for the final Hessian and subject scores.
+The search computes an analytical score after fitting the mixing shares,
+reusing the current hazard values. On supported CPUs it can use sparse
+products for baseline covariates and exposure intervals. The pooled fit and
+final refit use the same derivatives as {cmd:toehaz}. With {cmd:mlad} 1.3.4
+or later the estimator supplies the analytical gradient, observed Hessian
+and subject scores.
 
 {pstd}
 {cmd:criterion(ll)} selects the smallest fitted support within {cmd:lltol()}

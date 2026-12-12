@@ -1,11 +1,11 @@
 {smcl}
-{* version 0.7.2, 10dec2026}{...}
+{* version 0.8.0, 12dec2026}{...}
 {title:toehaz}
 
 {pstd}
 Multivariate timing-of-events model with piecewise-exponential hazards and
-discrete correlated frailty. Estimation uses {help mlad} with a JAX
-log likelihood, automatic gradient, and automatic Hessian.
+discrete correlated frailty. {cmd:toehaz} supplies {help mlad} with
+a log likelihood, analytical gradient and observed Hessian compiled by JAX.
 
 {title:Syntax}
 
@@ -247,15 +247,18 @@ a different observation model.
 {title:Frailty and estimation}
 
 {pstd}
-With the {cmd:mlad} 1.3.3 fork or later, intervals that share duration,
-calendar, trigger and duration-interaction values can reuse the time-varying
-part of the hazard at each evaluation. The baseline predictor still uses
-each subject's full covariates. With {cmd:frailty(none)}, JAX differentiates
-each hazard separately to form the Hessian. Robust and clustered inference
-use the joint subject scores. On supported CPUs, {cmd:toehaz} automatically
-uses sparse matrix products for large sparse covariate designs and for large
-sets of intervals with repeated time effects. All frailty specifications use
-these products when computing likelihoods, derivatives, and subject scores.
+Install the {cmd:mlad} fork 1.3.4 or later to use the analytical
+derivatives automatically. With {cmd:mlad} 1.3.3, estimation uses automatic
+differentiation. Both implementations use the same event
+ordering, positive exposure intervals and coefficient restrictions.
+
+{pstd}
+The analytical evaluator groups complete subject histories into batches.
+It sums the score of each type using its posterior probability. The observed
+log-likelihood Hessian adds the posterior covariance of the conditional
+scores to the posterior mean of the conditional Hessians. With
+{cmd:frailty(none)} the covariance term vanishes. JAX compiles these formulas
+on first use and reuses them for batches of the same shape.
 
 {pstd}
 {cmd:frailty(joint)} is the default. Each hazard has two possible latent
@@ -358,9 +361,9 @@ Delegate interval and design preparation to the corresponding functions in
 Ordinary fits use the built-in setup automatically.
 
 {pstd}
-{cmd:vce(oim)} uses observed information from the AD Hessian.
-{cmd:vce(robust)} uses the sandwich covariance based on one automatically
-differentiated score per subject. Robust and clustered inference require
+{cmd:vce(oim)} uses the negative log-likelihood Hessian.
+{cmd:vce(robust)} uses the sandwich covariance based on one score per
+subject. Robust and clustered inference require
 a version of {cmd:mlad} supporting {cmd:scoretype(direct)}, such as the
 1.3.0 fork.
 {cmd:vce(cluster groupvar)} sums those scores within each group before
