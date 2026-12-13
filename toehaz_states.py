@@ -29,6 +29,18 @@ class StateForecast(Projection):
             mask += self.width * (1 + self.causes.index(cause))
         return mask
 
+    def curve(self, lp, horizons, gradient):
+        """Use jump times once a pending trigger can reach another band."""
+        # A Markov state records occurrence as if at zero. At an exact lag
+        # this would advance an endpoint hazard too soon. Occupancy and
+        # cumulative time are unaffected by the rate at that single instant.
+        side = "left" if self.stat == "hazard" else "right"
+        nshort = np.searchsorted(horizons, self.first_lag, side=side)
+        if nshort:
+            yield from self.markov_curve(lp, horizons[:nshort], gradient)
+        for horizon in horizons[nshort:]:
+            yield self.timed_values(lp, horizon, gradient)
+
     def markov_curve(self, lp, horizons, gradient):
         """Propagate state probabilities and their rate sensitivities."""
         n = 2 ** len(self.pending)
@@ -243,13 +255,7 @@ def state_batch(model, ids, lp, gradient):
         for beta in predictors:
             by_horizon = []
             d_horizon = []
-            if projection.lags:
-                curve = (
-                    projection.timed_values(beta, h, gradient) for h in model.h
-                )
-            else:
-                curve = projection.markov_curve(beta, model.h, gradient)
-            for value, slope in curve:
+            for value, slope in projection.curve(beta, model.h, gradient):
                 if model.stat == "survival":
                     value = value[: projection.width].sum(keepdims=True)
                     slope = slope[: projection.width].sum(

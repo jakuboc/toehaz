@@ -1,5 +1,5 @@
 /*
-Run with toehaz 0.8.0 and mlad 1.3.4 or later in a fresh session. The rest of
+Run with this package and mlad 1.3.4 or later in a fresh session. The rest of
 the suite also runs with older mlad releases. This test requires the
 provider and checks clustered inference through a constrained refit.
 */

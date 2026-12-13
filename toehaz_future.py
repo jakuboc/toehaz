@@ -107,7 +107,7 @@ def forecast_equations(model):
 
 
 class Projection:
-    """One subject's forecast clocks, all measured relative to the landmark."""
+    """Use fitted times for known cutoffs and forecast times for jumps."""
 
     def __init__(self, m, row, force=False):
         self.pairs = {}
@@ -128,16 +128,18 @@ class Projection:
         self.triggers = {}
         self.boundaries = set()
         self.lags = {}
-        land = m.L[row]
+        self.landmark = land = m.L[row]
+        self.forced = m.policy if force else -1
         for j in self.hazards:
             blocks = [(np.empty(0), [m.code[f"hazard{j + 1}"]])]
-            for (cuts, values), offset in [
-                (m.duration[j], land),
-                (m.calendar[j], land + m.O[row]),
+            for (cuts, values), origin in [
+                (m.duration[j], 0.0),
+                (m.calendar[j], m.O[row]),
             ]:
                 if len(cuts):
-                    blocks.append((cuts - offset, values))
-                    self.boundaries.update(cuts - offset)
+                    dates = cuts - origin
+                    blocks.append((dates, values))
+                    self.boundaries.update(dates - land)
             self.blocks[j] = blocks
             if m.pairs[j]:
                 self.pairs[j] = (*m.pairs[j], m.code[f"postjoint{j + 1}"])
@@ -146,42 +148,56 @@ class Projection:
                 m.triggers[j]
             ):
                 stopper = m.stop_sources[j][r]
-                start, stop = starts[row] - land, stops[row] - land
+                start, stop = starts[row], stops[row]
                 if source is not None and not m.observed[row, source]:
                     start = np.inf
                 if stopper is not None and not m.observed[row, stopper]:
                     stop = np.inf
-                if m.policy is not None:
-                    if source == m.policy:
-                        start = 0.0 if force else np.inf
-                    if stopper == m.policy:
-                        stop = 0.0 if force else np.inf
-                if np.isfinite(start):
-                    self.boundaries.update(start + cuts)
+                if stopper == self.forced:
+                    stop = land
+                dates = None
+                if source == self.forced:
+                    dates = cuts
+                    self.boundaries.update(dates)
+                elif np.isfinite(start):
+                    dates = start + cuts
+                    self.boundaries.update(dates - land)
                 if np.isfinite(stop):
-                    self.boundaries.add(stop)
+                    self.boundaries.add(stop - land)
                 if source in self.pending:
                     # Even an immediate event cannot reach a band that
                     # starts at or after the window's fixed stop.
-                    reachable = [cut for cut in cuts[1:] if cut < stop]
+                    reachable = [cut for cut in cuts[1:] if cut < stop - land]
                     if reachable:
                         self.lags.setdefault(source, set()).update(reachable)
-                triggers.append((source, start, stopper, stop, cuts, values))
+                triggers.append((source, dates, stopper, stop, cuts, values))
             self.triggers[j] = triggers
+        self.first_lag = min(
+            (min(cuts) for cuts in self.lags.values()), default=np.inf
+        )
 
     def features(self, j, t, history):
+        # Compare known dates on the original follow-up clock. Subtracting
+        # the landmark before adding a lag can change the side of an exact
+        # fractional cutoff, which matters for instantaneous hazards.
+        elapsed = self.landmark + t
         codes = [
-            v[np.searchsorted(c, t, side="right")] for c, v in self.blocks[j]
+            v[np.searchsorted(c, elapsed, side="right")]
+            for c, v in self.blocks[j]
         ]
         active = []
-        for source, start, stopper, stop, cuts, values in self.triggers[j]:
-            start = history.get(source, start)
-            on = start <= t < history.get(stopper, stop)
+        for source, dates, stopper, stop, cuts, values in self.triggers[j]:
+            at = t if source == self.forced else elapsed
+            if source in history:
+                dates = history[source] + cuts
+                at = t
+            open_window = (
+                t < history[stopper] if stopper in history else elapsed < stop
+            )
+            on = open_window and dates is not None and dates[0] <= at
             active.append(on)
             if on:
-                codes.append(
-                    values[np.searchsorted(start + cuts, t, side="right")]
-                )
+                codes.append(values[np.searchsorted(dates, at, side="right")])
         if j in self.pairs:
             a, b, joint = self.pairs[j]
             if active[a] and active[b]:
@@ -200,8 +216,33 @@ class Projection:
             or history.keys().isdisjoint(self.blockers.get(j, ()))
         )
 
+    def target_risks(self, lp, horizons, gradient):
+        """Integrate the sole open endpoint under a fixed schedule."""
+        requested = {h: i for i, h in enumerate(horizons)}
+        edges = sorted(requested.keys() | set(self.edges(0, horizons[-1], {})))
+        risks = np.zeros(len(horizons))
+        slopes = np.zeros((len(horizons), len(lp))) if gradient else None
+        if gradient:
+            change = np.zeros_like(lp)
+        cumulative = 0.0
+        for lo, hi in zip(edges, edges[1:]):
+            codes = self.features(self.target, (lo + hi) / 2, {})
+            exposure = np.exp(lp[codes].sum() + np.log(hi - lo))
+            cumulative += exposure
+            if gradient:
+                change[codes] += exposure
+            if hi in requested:
+                i = requested[hi]
+                risks[i] = -np.expm1(-cumulative)
+                if gradient and np.isfinite(cumulative):
+                    slopes[i] = np.exp(-cumulative) * change
+        return risks, slopes
+
     def markov_risks(self, lp, horizons, gradient):
         """One forward trajectory and its cumulative-incidence adjoints."""
+        if self.hazards == [self.target]:
+            return self.target_risks(lp, horizons, gradient)
+
         # Transient states encode completed intermediate events. The last
         # state absorbs the target. Competing endpoints leave the system.
         n = 2 ** len(self.pending)
@@ -477,12 +518,14 @@ def _small_target_weights(a, h, left, right):
     powers = np.arange(1, 6)[:, None]
     z = (a[:, 1:] - a[:, :-1])[small]
     moments = hyp1f1(powers, powers + 1, -z) / powers
-    coef = np.array([
-        initial * (1 - initial / 2 + initial**2 / 6),
-        change * (1 - initial + initial**2 / 2),
-        -change**2 * (1 - initial) / 2,
-        change**3 / 6,
-    ])
+    coef = np.array(
+        [
+            initial * (1 - initial / 2 + initial**2 / 6),
+            change * (1 - initial + initial**2 / 2),
+            -(change**2) * (1 - initial) / 2,
+            change**3 / 6,
+        ]
+    )
     scale = np.exp(-a[:, :-1][small])
     left[small] = scale * np.sum(coef * (moments[:-1] - moments[1:]), axis=0)
     right[small] = scale * np.sum(coef * moments[1:], axis=0)
@@ -498,10 +541,7 @@ def future_batch(model, ids, lp, gradient, force=False):
         path = Projection(model, row, force)
         if path.target not in path.hazards:
             continue
-        first_lag = min(
-            (min(cuts) for cuts in path.lags.values()), default=np.inf
-        )
-        nshort = np.searchsorted(horizons, first_lag, side="right")
+        nshort = np.searchsorted(horizons, path.first_lag, side="right")
         if nshort:
             short = (
                 slice(None) if nshort == len(horizons) else inverse < nshort
@@ -543,7 +583,7 @@ def paired_batch(model, ids, lp):
 
 
 class RiskBatches:
-    """Conditional risk curves for one prediction call and covariate profile."""
+    """Conditional risk curves for one call and covariate profile."""
 
     def __init__(self, model, gradient):
         self.model = model

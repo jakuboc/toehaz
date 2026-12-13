@@ -7,7 +7,7 @@
 
 \title{Timing-of-events models with \texttt{toehaz}}
 \author{}
-\date{Technical companion, version 0.8.0\\12 December 2026}
+\date{Technical companion, version 0.8.1\\13 December 2026}
 
 \begin{document}
 
@@ -15,12 +15,15 @@
 
 \begin{abstract}
 The Stata command \texttt{toehaz} fits two to five first-event hazards from a
-common time origin. Each hazard can respond to the realized timing of other
-events, and the latent log hazards can be correlated across equations.
+common time origin. The effect of one event on another rate can vary with
+time since the event and with observed characteristics. Latent log hazards
+can be correlated across equations.
 This companion derives the subject likelihood, gives the conventions for
-censoring and tied events, and documents estimation and inference. The examples include the men's Rotterdam baseline with repeated welfare
-spells, covariate standardization for first sanctions, and a one-year
-comparison of exits to paid work starting at each spell's first sanction.
+censoring and tied events, and documents estimation and inference. A
+simulation illustrates how the response to a payment reminder varies by
+account. The Rotterdam examples cover repeated welfare spells, first
+sanctions and a one-year comparison of exits to paid work starting at
+each spell's first sanction.
 \end{abstract}
 
 \tableofcontents
@@ -60,10 +63,11 @@ hazard. Their separation and the joint cell probabilities are estimated.
 
 \section{Hazards and coefficients}\label{sec:hazard}
 Let $i$ index subjects and $j=1,\ldots,K$ index event types, with $2\le K\le5$.
-Elapsed time $t$ runs from a common origin within a subject. Write $a_i$ for
+Elapsed time $t$ runs from a common origin within a spell. Write $a_i$ for
 its calendar date, $x_{ij}$ for baseline regressors, $z_{ij}$ for regressors
-whose coefficients vary with duration, and $\mathcal H_i(t)$ for the observed
-event and trigger history available at $t$. Suppressing these observed
+whose coefficients vary with duration, and $z_{ijr}$ for characteristics
+that modify the effect of trigger $r$. Write $\mathcal H_i(t)$ for the
+observed event and trigger history available at $t$. Suppressing these observed
 conditioning variables in the notation, the transition rate while at risk is
 \begin{align}
 \theta_{ij}(t\mid v_{ij})
@@ -71,7 +75,7 @@ conditioning variables in the notation, the transition rate while at risk is
  +\sum_{b=2}^{B_j} I_{jb}(t)\,z_{ij}'\gamma_{jb}
  +\kappa_{j,c(a_i+t)} \right. \nonumber\\[-2pt]
 &\qquad\left.{}+\sum_{r=1}^{R_j}\sum_{h=1}^{H_j}
-          \delta_{jrh}D_{ijrh}(t)+v_{ij}\right\},
+   (\delta_{jrh}+z_{ijr}'\eta_{jrh})D_{ijrh}(t)+v_{ij}\right\},
 \label{eq:hazard}\\
 \lambda_j(t)={}&\exp\!\left\{\mu_j+
              \sum_{b=2}^{B_j}\lambda_{jb} I_{jb}(t)\right\}. \label{eq:baseline}
@@ -85,7 +89,7 @@ The triggers are indexed in the order listed. They share the receiving hazard's 
 For a trigger at $s$ with stop $e$ and lag cuts $\ell_{j,1},\ldots$,
 its exposure indicator is $D_{ijrh}(t)=\mathrm{I}(s\le t<e)\,
 \mathrm{I}(\ell_{j,h-1}\le t-s<\ell_{jh})$, where $\ell_{j,0}=0$ and the last
-upper bound is infinite. The endpoint rules on page~\pageref{sec:history}
+upper bound is infinite. The endpoint rules in Section~\ref{sec:history}
 specify equality at observation boundaries.
 
 \subsection*{From an equation to a Stata coefficient}
@@ -96,22 +100,55 @@ specify equality at observation boundaries.
 \item[{\texttt{[dur1\_2]age}}] Change in the age slope in band 2.
 Use the sum of this coefficient and \texttt{[hazard1]age} for that band's slope.
 \item[{\texttt{[cal2020q2\_2]\_cons}}] Hazard 2's log rate difference for 2020 Q2 relative to its first calendar quarter.
-\item[{\texttt{[post1\_2\_3]\_cons}}] $\delta_{123}$, the third lag-band effect of the second trigger on hazard 1.
+\item[{\texttt{[post1\_2\_3]\_cons}}] $\delta_{123}$, the third lag-band
+log-rate increment from the second trigger on hazard 1 at $z_{i12}=0$.
+\item[{\texttt{[post1\_2\_3]score}}] The change in this increment per unit
+of \texttt{score} when specified as a continuous modifier.
 \end{description}
+
+\subsection*{Whose hazard changes most after the event?}
+Suppose a reminder changes the rate of payment. To allow for a different
+response by prior score and plan, use
+\texttt{shift1(@2) shiftcov1(1: c.score ib0.plan)}. The 1 inside
+\texttt{shiftcov1()} selects the first entry in \texttt{shift1()}, here
+event 2. At score $s$ and binary plan $p$, the payment rate multiplier
+from a reminder in lag band $h$ is
+\[
+  \exp\{\delta_{11h}+s\,\eta_{11h,\mathrm{score}}
+                 +p\,\eta_{11h,\mathrm{plan}}\}.
+\]
+At score zero, $\exp(\delta_{11h})$ is the multiplier for plan 0. Each
+one-unit increase in score multiplies the reminder's hazard ratio by
+$\exp(\eta_{11h,\mathrm{score}})$. At a given score, the ratio of the two
+plans' multipliers (plan 1 over plan 0) is $\exp(\eta_{11h,\mathrm{plan}})$.
+Include \texttt{x1(c.score i.plan)} separately to allow the payment rate
+to differ by score and plan even before the reminder.
+
+Each trigger has an optional list of modifiers. The expanded Stata list
+gives $z_{ijr}$ for each spell, with separate slopes in each lag band.
+Omitting the list sets $z_{ijr}'\eta_{jrh}=0$. The timing rules stay the
+same. For a binary modifier $p$, the column $pD_{ijrh}$
+equals the band indicator for a copy of the trigger present only when
+$p=1$, provided it follows the same timing and endpoint rules. This gives
+a check of the observed likelihood. A copy made from a realized event
+date would generally give the wrong forecast when that date can change.
 
 \subsection*{Which clock moves?}
 If signup is day zero and the first report is on day 80, \texttt{duration1(60 150)}
 changes the alert baseline on days 60 and 150. With the report as a trigger,
 \texttt{shiftcuts1(30)} changes its effect on day 110. A year effect changes on
 January 1, which can fall anywhere on either elapsed-time scale. The effect of
-a report in lag band $h$ is $\exp(\delta_{1rh})$ holding these other terms
-and frailty fixed. Their rate ratios multiply in the additive specification.
+a report in lag band $h$ is $\exp(\delta_{1rh}+z_{i1r}'\eta_{1rh})$
+holding these other terms and frailty fixed. Rate ratios multiply in the
+additive specification.
 For a selected pair $r,s$, define $A_{ijr}(t)=\sum_hD_{ijrh}(t)$.
 The option \texttt{shiftinteract}$j$\texttt{($r$ $s$)} adds
 $\gamma_j A_{ijr}(t) A_{ijs}(t)$ to the log rate. Each trigger keeps its
-original onset, stop and elapsed-time clock. For constant main effects the
-four log-rate shifts are $0$, $\delta_{jr}$, $\delta_{js}$ and
-$\delta_{jr}+\delta_{js}+\gamma_j$. If the first effect changes after
+original onset, stop and elapsed-time clock. Let $a_r$ and $a_s$ be the
+two shifts at the subject's covariates and the applicable lag bands.
+The four log-rate increments are $0$, $a_r$, $a_s$ and $a_r+a_s+\gamma_j$.
+The overlap coefficient itself is common to all covariates and bands.
+If the first effect changes after
 366 days and the second event occurs on day 300 after the first, the first
 effect still changes on day 366. The coefficient $\gamma_j$ applies only
 while both windows are open and uses the same event ordering as the main
@@ -286,9 +323,12 @@ would use the ending trigger's rate of 0.0075 in its density.
 The evaluator merges coincident cutpoints inside each risk window and stores
 its positive-width intervals and endpoint separately. Integrated hazards are
 exact sums of width times rate. Repeated combinations of time bands and, when
-applicable, duration-interaction covariates can share a calculation. Baseline
-regressors in \texttt{x1()}, including factor indicators, remain in each subject's
-linear predictor. Calendar effects do not require a subject-by-period rectangle.
+applicable, duration and trigger modifiers can share a calculation.
+The bands of each modified trigger share one spell-level covariate
+matrix. The active band selects its own slopes, so adding a modifier
+involves no new cutpoints. Baseline regressors in \texttt{x1()} remain
+in each spell's predictor. Calendar effects require only the periods
+that intersect the spell.
 For time-invariant log rate $b$ and exposure $y>0$ the integrated hazard
 is $\exp(b+\log y)$. Zero exposure contributes zero. An overlap term uses
 the two existing activity indicators on the same intervals.
@@ -448,6 +488,20 @@ $-a\theta z$ to $u_{im}$ and $-a\theta zz'$ to $B_{im}$. A failure adds
 the design vector at the endpoint to the score. The log share contributes
 the derivatives of $\log p_m$ under the fitted mixing model.
 
+For a trigger slope vector $\eta_{jrh}$, the corresponding block of
+$z$ is $D_{ijrh}(t)z_{ijr}$. Hence, for a single spell,
+\[
+ \nabla_{\eta_{jrh}} b_{im} = z_{ijr}\left[
+ d^*_{ij}D_{ijrh}(y^*_{ij})-
+ \int_0^{y^*_{ij}}D_{ijrh}(t)\theta_{ij}(t\mid v_j(m))\,dt
+ \right].
+\]
+The term in brackets is observed failures minus integrated hazard in
+that band. Its endpoint indicator follows the tie and stop rules even if
+the final positive interval used a different band. The outer product
+$zz'$ includes cross-derivatives with other active effects. For repeated
+spells, sum these contributions with each spell's own covariates.
+
 The score of $\log L_i$ is the posterior mean
 $\bar u_i=\sum_m\tau_{im}u_{im}$. Differentiating this mean gives
 \[
@@ -561,6 +615,16 @@ variables. Use \texttt{none} alone to suppress shifts. Two hazards default to
 and duplicate triggers are disallowed.
 \item[{\texttt{shiftcuts}$j$\texttt{()}}] Increasing positive lags since a trigger.
 Defaults to one post-trigger band. A list of cuts requires a trigger.
+\item[{\texttt{shiftcov}$j$\texttt{()}}] Give each modified trigger
+position once, followed by a colon and a numeric Stata factor-variable
+list. Separate positions with commas, as in
+\texttt{shiftcov3(1: c.score i.plan, 2: c.price)} for
+\texttt{shift3(@2 sale)}. This assigns score and plan to event 2 and
+price to the external trigger \texttt{sale}. Without cuts, each
+retained column gets one slope. With $H_j$ bands, it gets $H_j$ slopes.
+To allow the score slope itself to vary by plan, use
+\texttt{c.score\#\#i.plan} in the list. Specify baseline effects
+separately in \texttt{x}$j$\texttt{()}.
 \item[{\texttt{shiftinteract}$j$\texttt{($r$ $s$)}}] Positions of two distinct
 fitted triggers in equation $j$. Their constant overlap coefficient is
 \texttt{[postjoint}$j$\texttt{]\_cons}.
@@ -580,7 +644,8 @@ mixture with automatic starts. Its positive step limit defaults to 20.
 \item[{\texttt{starts()}, \texttt{from()}}] Number of automatic trials or a named starting
 matrix for one fit. \texttt{from()} and \texttt{startmethod(em)} are mutually exclusive.
 \item[{\texttt{constraints()}}] List the numbers of restrictions created with
-\texttt{constraint define}. Use equation and coefficient names.
+\texttt{constraint define}. Each number must exist and its coefficient
+names must match the specified model.
 \item[{\texttt{iterate()}, \texttt{trace}, \texttt{nolog}}] Positive limit, default 200 for
 each final fit and also for the EM preliminary pooled fit. The default log
 shows likelihoods. \texttt{trace} adds coefficients and \texttt{nolog} hides iterations.
@@ -660,6 +725,66 @@ and 2.001. The corresponding simulated values are 1.5 and 2.0. The final
 log likelihood is $-47{,}633.79616$. To try the pooled warm-up, replace
 \texttt{starts(3)} with \texttt{startmethod(em)} and inspect \texttt{e(em\_history)}.
 
+\clearpage
+\subsection*{Reminders and payment by plan}
+Run \texttt{toehaz\_shiftcov\_example.do} to simulate 4,500 accounts.
+An account can receive its first reminder only while payment is outstanding.
+The following fit lets the response vary by score and plan during the first
+three days after a reminder and again thereafter. Plan 0 is standard
+service and plan 1 is priority service.
+{\small
+\begin{verbatim}
+toehaz paid reminder, failures(dp dr) id(account) ///
+        x1(c.score i.plan) shift1(@2) shiftcuts1(3) ///
+        shiftcov1(1: c.score ib0.plan) shift2(none) ///
+        frailty(none) vce(cluster branch)
+
+lincom [post1_1_1]_cons + [post1_1_1]score + ///
+        [post1_1_1]1.plan, eform
+
+predict double natural_risk, outcome(1) horizon(7)
+toehazmargins, outcome(1) intervene(2) horizons(2 7) ///
+        at(score=(-1 1)) over(plan) per(1000)
+\end{verbatim}
+}
+For a priority account with score 1, \texttt{lincom} gives a payment
+rate multiplier of 2.202 for the first three days after the reminder
+(95\% interval 1.925 to 2.520). The individual prediction averages over
+possible future reminder dates, including no reminder before payment or
+day seven. The margins compare a reminder at signup with deferral.
+They report payments per 1,000 accounts separately by plan.
+Within each group, the command sets everyone's score to $-1$ and then
+to $1$, predicting outcomes under both policies at each score.
+
+Suppose the account's daily payment rate before a reminder is $b$ and
+its fitted early and later multipliers are $m_1$ and $m_2$. With a
+reminder at signup, the first three days have rate $bm_1$ and the next
+four have rate $bm_2$. Deferral leaves both reminder terms off. The
+baseline score and plan effects enter $b$ in both arms. The resulting
+seven-day probabilities are
+\[
+  F_{\rm now}=1-\exp\{-b(3m_1+4m_2)\},\qquad
+  F_{\rm defer}=1-\exp(-7b).
+\]
+The actual reminder date helped estimate the rates. The forecast uses
+the date specified by each policy. The final column below gives the
+standard error of the paired difference, clustered by branch.
+
+\begin{center}
+\begin{tabular}{lrrrrr}
+Plan & Score & Now & Defer & Difference & SE \\
+\hline
+Standard & $-1$ & 518.87 & 318.67 & 200.20 & 16.18 \\
+Standard & $1$  & 655.86 & 481.63 & 174.23 & 19.04 \\
+Priority & $-1$ & 641.71 & 359.23 & 282.48 & 21.36 \\
+Priority & $1$  & 700.76 & 533.34 & 167.42 & 21.53
+\end{tabular}
+\end{center}
+The reminder produces the largest predicted increase for priority accounts
+at score $-1$. The early reminder multiplier alone does not determine the
+seven-day risk difference. Both the later multiplier and the rate before
+any reminder matter.
+
 \subsection*{What Stata returns}
 \begin{description}
 \item[Estimates.] \texttt{e(b)} gives the coefficients, \texttt{e(V)} their
@@ -693,8 +818,9 @@ groups in \texttt{e(N\_clust)} and their identifier in \texttt{e(clustvar)}.
 \item[Specification.] \texttt{e(hazards)} gives the number of hazards.
 \texttt{e(frailty)} and \texttt{e(startmethod)} record the model and
 initialization choices. \texttt{e(cmdline)} preserves the original call.
-Use \texttt{ereturn list} to inspect the time, failure, calendar, tie,
-and numbered options.
+For example, \texttt{e(shiftcov1)} stores the specification for
+hazard 1 and \texttt{e(shiftcov1\_1)} the parsed covariate list for its
+first trigger. Use \texttt{ereturn list} to inspect the other options.
 \end{description}
 
 \subsection*{Sample and band checks}
@@ -703,7 +829,46 @@ required durations, indicators, covariates, origins or subject or cluster
 identifiers. Each hazard and each duration, calendar or trigger band,
 including the reference, needs exposure and failures. Inspect the risk
 window and counts before combining bands.
-For a shift interaction the estimator checks exposure and failures in each
+
+For \texttt{shiftcov}, missing modifiers exclude a spell even when its
+trigger never fires. Stata omits the factor reference terms. A modified
+trigger must retain at least one slope in each band. Consider a plan
+represented in the full sample but absent from the second reminder band.
+The data cannot identify its effect in that band. If the plan instead has
+exposure but no payments there, lowering its log rate indefinitely can
+improve the likelihood. This is separation.
+
+The check uses the entire log-rate design of the affected hazard.
+Let $X$ have one row for each positive exposure interval and let $f$ be
+the sum of the design vectors at failure endpoints. These rows can
+differ at ties or cutpoints. With the frailty distribution fixed, a
+change in the rate coefficients along a direction $d$ improves the
+likelihood indefinitely if
+\[
+   Xd\leq 0,\qquad f'd\geq 0,
+   \qquad\text{with at least one strict inequality.}
+\]
+Every integrated rate then stays constant or falls, while the sum of
+log rates at failures stays constant or rises. The command also checks
+for linear dependencies involving the modified bands. For example, a
+change in a baseline slope might be offset in every exposed interval by
+changes in the band slopes.
+
+When restrictions link hazards, the check considers their rate terms
+together and allows only changes that preserve the restrictions. Equating
+two slopes can still let both diverge together. Even an identified slope
+can have a large standard error when failures are rare. Combine sparse
+bands or categories when justified, or impose a substantive restriction.
+To give the score the same effect on both reminder shifts, run
+{\small
+\begin{verbatim}
+constraint define 2 [post1_1_1]score = [post1_1_2]score
+\end{verbatim}
+}
+Then supply \texttt{constraints(2)} to \texttt{toehaz} or to
+\texttt{toehazselect} for the search and final fit.
+
+For \texttt{shiftinteract}, the estimator checks exposure and failures in each
 joint state and tests the overlap column for collinearity. A constraint
 can resolve a missing state or an exact dependency. Predictions then rely
 on that restriction. For additive log-rate shifts in the overlap, set
@@ -717,8 +882,9 @@ predates these checks, refit it before postestimation.
 The wrapper prepares the likelihood in \texttt{toehaz\_ll.py}. The evaluator
 in \texttt{toehaz\_derivatives.py} processes whole subjects in batches.
 The EM warm-up uses \texttt{toehaz\_em.py} and \texttt{toehaz\_em\_setup.py}.
-Tests in \texttt{tests/} compare the analytical derivatives with those
-from automatic differentiation.
+Tests in \texttt{tests/} compare the analytical derivatives with
+automatic differentiation and finite differences. They also compare a
+binary modifier with an equivalent pair of observed triggers.
 
 \clearpage
 \section{Predicting risk over a fixed horizon}\label{sec:forecast}
@@ -866,6 +1032,17 @@ recorded as paid work. Evaluate the two rates with the sanction active
 for the immediate arm and inactive for the deferred arm. With
 \texttt{frailty(none)}, the sum over types has a single term.
 
+If the target is the only remaining transition in an intervention arm,
+the calculation simplifies further. For instance, once the reminder
+policy has been set in the account example, only payment can occur.
+For type $m$, let $Q_m(h)$ be the sum of interval lengths times their
+payment rates up to $h$. The conditional risk and its gradient are
+\[
+ F_m(h)=1-e^{-Q_m(h)},\qquad \nabla F_m(h)=e^{-Q_m(h)}\nabla Q_m(h).
+\]
+The command accumulates these exposures across the requested horizons,
+changing rates at the fitted boundaries.
+
 If intermediate modeled events change the rates, the integrand for each
 type is the expected target intensity times the indicator that all endpoints
 are still event-free, under that type's joint transition process.
@@ -927,9 +1104,8 @@ target hazards. Differentiating the piece integrals gives the rate
 gradients. The fitted clocks, interactions and stops determine $d_0,x,d_1$.
 Both arms use the common pre-intervention frailty posterior in the
 standardized risk and its derivatives.
-When the horizon ends before or at the first reachable lag cut, state
-transitions suffice. More complex paths with reachable lag bands use
-adaptive quadrature. The calculation also works after
+More complex paths with reachable lag bands use adaptive quadrature.
+The calculation also works after
 \texttt{estimates use} with the saved coefficients and covariance matrix.
 Supply the history and covariates in memory and select the intended
 forecast cohort explicitly when the estimation sample indicator is unavailable.
@@ -1025,7 +1201,7 @@ $S(h;x_{\rm defer})-S(h;x_{\rm now})$, averaged with the common landmark
 weights. It vanishes when the invitation leaves dispatch unchanged, and
 also when dispatch leaves cancellation unchanged.
 
-\subsection*{Prediction statistics and standardized inference}
+\subsection*{Prediction statistics}
 \texttt{predict} gives a spell-level result at one \texttt{horizon()}.
 \texttt{toehazmargins} can report several \texttt{horizons()}. Each horizon
 is elapsed time after the landmark. The default statistic is cumulative
@@ -1045,6 +1221,26 @@ landmark probability of a named frailty cell, including after an endpoint,
 with the horizon set to zero or omitted. Select a \texttt{component()} for
 individual predictions with several possible components.
 
+\subsection*{When does the next band matter?}
+For an observed trigger at $s$ since entry, a hazard forecast compares
+$L+h$ with $s+c$ for a lag cut $c$. A reminder at 0.1 with cut 0.4
+changes band at 0.5. Starting at 0.2 and looking ahead 0.3 reaches that
+cut, so the second rate applies. At a stop, the prospective rate excludes
+the shift. Section~\ref{sec:history} gives the separate rule for the
+density of a failure recorded at a stop.
+
+Now suppose the reminder is pending and its first lag cut is three days.
+Any reminder arriving in the next two days will still be in its first
+band at day two. It suffices to track whether the reminder has arrived.
+For risk, survival, state probabilities and time in state, this works
+through day three. The instantaneous hazard needs more care. At day
+three, a reminder sent at the prediction date enters its second band.
+A later reminder remains in its first band. The command therefore
+integrates over possible arrival times for hazards at or beyond this
+cutoff. With several pending events, the earliest reachable lag cut
+determines which horizons permit the simpler calculation.
+
+\subsection*{Standardizing over spells}
 By default \texttt{toehazmargins} averages over eligible estimation
 spells. An explicit \texttt{if}/\texttt{in} selects the forecast population.
 \texttt{over()} forms groups before assignment of \texttt{at()} profiles.
@@ -1055,6 +1251,14 @@ factor levels and estimable covariate combinations. For ordinary margins,
 \texttt{contrast(difference)} and \texttt{contrast(ratio)} compare each
 profile with the first within group, or each group with the first for a
 single profile. A ratio uses a log-scale confidence interval.
+
+For each path, the same onset, band and stop that select $\delta_{jrh}$
+select $z_{ijr}'\eta_{jrh}$. This applies to every relevant rate, including
+a competitor's rate or the rate of a future intermediate event. A
+covariate assignment in \texttt{at()} updates each occurrence of that
+covariate, including its factor interactions. Under \texttt{intervene()},
+the assigned profile is common to both arms. The arms can differ in which
+shifts become active, when they start and how long they last.
 
 \subsection*{Derivatives of the forecast}
 Changing a coefficient can change both the future risk for a given type
@@ -1068,14 +1272,17 @@ gradient is
           +\sum_m w_m(F_m-F)\nabla b_m .
 \]
 The first term includes changes in the probabilities of intermediate
-events. The second uses all relevant spells of the person. A forced
+events. At a given time along a path the derivative of an active rate
+with respect to $\eta_{jrh}$ is $\theta_{ij}D_{ijrh}z_{ijr}$.
+A zero indicator thus removes this direct contribution while earlier
+exposure can still affect the probability of reaching that state.
+The second term uses all relevant spells of the person. A forced
 event enters only the first term. Although the two arms start with the
 same weights, their conditional risks can differ, so the second term
-can contribute to the difference too. The command averages the gradients
-over the same spells used for the estimates. The command computes these
-derivatives at the saved coefficients even when the original fit used
-automatic differentiation.
+can contribute to the difference too. The command evaluates derivatives
+at the saved coefficients and averages them over the forecast spells.
 
+\subsection*{Reading the paired results}
 For each group, profile and horizon in a paired forecast, \texttt{r(table)} reports
 \texttt{force\_now}, \texttt{defer} and \texttt{difference}, in that order.
 \texttt{r(components)} names the components and \texttt{r(index)} identifies
@@ -1113,6 +1320,7 @@ for the target spell, keeping the covariates of related spells observed.
 At each horizon the reported contrast subtracts the mean for men under 25
 from the mean for men aged 25--34, weighting eligible spells equally.
 
+\clearpage
 \begin{thebibliography}{9}
 
 \bibitem{abbring}

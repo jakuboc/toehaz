@@ -47,19 +47,20 @@ def _rounded_dependencies(x, triangular, terms, omitted):
     vectors[:, retained] = -slopes.T
     # Allow the rounding error actually observed in each fitted relation.
     # An explicitly omitted, independent column imposes no such relation.
-    error = np.max(np.abs(x @ vectors.T), axis=0)
+    residuals = np.einsum("ij,kj->ik", x, vectors)
+    error = np.max(np.abs(residuals), axis=0)
     rounded = (error > 1e-12) & (error < 1e-5)
     return vectors[rounded].tolist(), error[rounded].tolist()
 
 
 def fitted_design(equations, names, omitted, column):
-    """Save observed factor levels and linear dependencies among design rows."""
+    """Save observed factor levels and dependencies among design rows."""
     factors = set()
     variables = set()
     groups = defaultdict(list)
     check = set()
     for eq, term, omit in zip(equations, names, omitted):
-        if not (eq.startswith(("hazard", "dur"))):
+        if not eq.startswith(("hazard", "dur", "post")):
             continue
         groups[eq].append((term, bool(omit)))
         if term == "_cons":
@@ -159,23 +160,13 @@ def from_stata():
     Macro.setLocal("variables", " ".join(spec["variables"]))
 
 
-def _rate_nullspace(eq, blocks, joint_only):
-    """Null directions of the interval log rates, using bounded-size QR."""
-    from scipy.linalg import null_space
-
-    offsets = np.r_[0, np.cumsum([v.shape[1] for v in blocks])]
-    p = int(offsets[-1])
-    if "log_time" in eq:
-        owner = np.flatnonzero(np.isfinite(np.asarray(eq["log_time"])))
-        bands = np.empty((len(owner), 0), dtype=int)
-    else:
-        owner = np.asarray(eq["owner"])
-        bands = np.asarray(eq["segment"])
+def _rate_design(blocks):
+    """Expand only the active columns of a bounded set of log rates."""
     blocks = [np.asarray(v) for v in blocks]
+    offsets = np.r_[0, np.cumsum([v.shape[1] for v in blocks])]
 
-    def design(ids):
-        spells, terms = owner[ids], bands[ids]
-        x = np.zeros((len(spells), p))
+    def rows(spells, terms):
+        x = np.zeros((len(spells), offsets[-1]))
         x[:, : offsets[1]] = blocks[0][spells]
         for band in terms.T:
             for k in np.unique(band):
@@ -186,12 +177,31 @@ def _rate_nullspace(eq, blocks, joint_only):
                     ]
         return x
 
+    return rows
+
+
+def _rate_nullspace(eq, blocks, watched=None):
+    """Null directions of the interval log rates, using bounded-size QR."""
+    from scipy.linalg import null_space
+
+    p = sum(v.shape[1] for v in blocks)
+    rows = _rate_design(blocks)
+    if "log_time" in eq:
+        owner = np.flatnonzero(np.isfinite(np.asarray(eq["log_time"])))
+        bands = np.empty((len(owner), 0), dtype=int)
+    else:
+        owner = np.asarray(eq["owner"])
+        bands = np.asarray(eq["segment"])
+
+    def design(ids):
+        return rows(owner[ids], bands[ids])
+
     def basis(r):
         scale = np.linalg.norm(r, axis=0)
         scale[scale == 0] = 1
         null = null_space(r / scale, rcond=1e-11)
         null[np.abs(null) < 1e-12] = 0
-        if joint_only and not np.any(np.abs(null[-1]) > 1e-9):
+        if watched is not None and not np.any(np.abs(null[watched]) > 1e-9):
             return np.empty((p, 0))
         return null / scale[:, None]
 
@@ -212,7 +222,211 @@ def _rate_nullspace(eq, blocks, joint_only):
     return basis(r)
 
 
-def interaction_aliases(equations, design, pairs, restricted):
+def _interior_probe(probe, average):
+    """Certify that the failure mean lies inside the exposure cone."""
+    from scipy.optimize import linprog
+
+    n, p = probe.shape
+    scale = np.linalg.norm(probe, axis=0)
+    if n < p or not np.all(scale):
+        return False
+    x = probe / scale
+    smallest = np.linalg.svd(x, compute_uv=False)[-1]
+    if smallest < 1e-9:
+        return False
+
+    # A full-rank subset suffices if its rows with strictly positive
+    # weights reproduce the mean of ALL failure rows. Every nonzero
+    # direction that lowers exposed rates must then lower that mean.
+    event = average / scale
+    fit = linprog(
+        x.mean(axis=0) - event,
+        A_ub=np.vstack((x, -event)),
+        b_ub=np.zeros(n + 1),
+        bounds=(-1, 1),
+        options={"primal_feasibility_tolerance": 1e-9},
+    )
+    dual = getattr(getattr(fit, "ineqlin", None), "marginals", None)
+    if not fit.success or fit.fun < -1e-9 or dual is None:
+        return False
+
+    # Recover the positive weights from stationarity. Bound the smallest
+    # correction needed to make the representation exact by ||r||/s_min.
+    # An ambiguous result always goes to the full interval check.
+    weights = (1 / n - dual[:-1]) / (1 - dual[-1])
+    residual = np.einsum("ij,i->j", x, weights) - event
+    return np.linalg.norm(residual) < 0.1 * weights.min() * smallest
+
+
+def _support_problem(eq, blocks, *, full=False):
+    """Return all sufficient information for a possible separating direction.
+
+    Full mode preserves even well-identified hazards in a joint check.
+    A restriction can tie a direction in one hazard to a direction with
+    a different effect on endpoint densities in another.
+    """
+    failures = np.flatnonzero(np.asarray(eq["fail"]))
+    if "log_time" in eq:
+        owner = np.flatnonzero(np.isfinite(np.asarray(eq["log_time"])))
+        segment = np.empty((len(owner), 0), dtype=int)
+        endpoint = np.empty((len(eq["fail"]), 0), dtype=int)
+    else:
+        owner = np.asarray(eq["owner"])
+        segment = np.asarray(eq["segment"])
+        endpoint = np.asarray(eq["endpoint"])
+    rows = _rate_design(blocks)
+    p = sum(v.shape[1] for v in blocks)
+    step = max(512, 2 * p)
+
+    # If each failure contributes positive exposure at its endpoint rate,
+    # full rank on even a subset of failures rules out separation. Ties
+    # and failures exactly at cuts may require the more general test.
+    def exposed(at):
+        keys = at.astype(owner.dtype, copy=False)
+        last = np.searchsorted(owner, keys, side="right") - 1
+        return np.array_equal(owner[last], at) and np.array_equal(
+            segment[last], endpoint[at]
+        )
+
+    if not full and len(owner) and len(failures) >= p:
+        size = min(step, len(failures))
+        probe = failures[
+            np.linspace(0, len(failures) - 1, num=size, dtype=int)
+        ]
+        if exposed(probe):
+            sample = rows(probe, endpoint[probe])
+            scale = np.linalg.norm(sample, axis=0)
+            if (
+                np.all(scale)
+                and np.linalg.matrix_rank(sample / scale, tol=1e-10) == p
+                and (size == len(failures) or exposed(failures))
+            ):
+                return None
+
+    def intervals():
+        for i in range(0, len(owner), 4096):
+            sl = slice(i, i + 4096)
+            yield rows(owner[sl], segment[sl])
+
+    events = np.zeros(p)
+    for i in range(0, len(failures), 4096):
+        active = failures[i : i + 4096]
+        events += rows(active, endpoint[active]).sum(axis=0)
+    average = events / max(1, len(failures))
+    sample = np.linspace(
+        0, len(owner) - 1, num=min(step, len(owner)), dtype=int
+    )
+    probe = rows(owner[sample], segment[sample])
+    if not full and len(owner) > step and _interior_probe(probe, average):
+        return None
+
+    exposure = np.zeros(p)
+    scale = np.zeros(p)
+    for x in intervals():
+        scale = np.maximum(scale, np.max(np.abs(x), axis=0))
+        exposure += x.sum(axis=0)
+    scale = np.maximum(scale, np.abs(average))
+    scale[scale == 0] = 1
+    return exposure / max(1, len(owner)), events, scale, probe, intervals
+
+
+def _separates(problems, restriction=None):
+    """Look for a direction increasing the log likelihood without bound
+    or strictly improving it towards a limit. All exposed rates must be
+    nonincreasing and the sum of endpoint log rates nondecreasing. Maximize
+    the slack, adding violated exposure rows only as needed.
+    """
+    from scipy.optimize import linprog
+
+    means, events, scales, probes, intervals = zip(*problems)
+    scale = np.concatenate(scales)
+    mean = np.concatenate(means) / scale
+    event = np.concatenate(events) / scale
+    event /= max(1, np.max(np.abs(event)))
+    edges = np.cumsum([0] + [len(s) for s in scales])
+    blocks = [slice(a, b) for a, b in zip(edges, edges[1:])]
+    rows = [-event[None, :], mean[None, :]]
+    for block, probe in zip(blocks, probes):
+        sample = np.zeros((len(probe), len(scale)))
+        sample[:, block] = probe / scale[block]
+        rows.append(sample)
+    target = None
+    if restriction is not None:
+        restriction = restriction / scale
+        norm = np.max(np.abs(restriction), axis=1)
+        restriction = restriction[norm > 0] / norm[norm > 0, None]
+        target = np.zeros(len(restriction))
+    while True:
+        inequalities = np.vstack(rows)
+        solution = linprog(
+            mean - event,
+            A_ub=inequalities,
+            b_ub=np.zeros(len(inequalities)),
+            A_eq=restriction,
+            b_eq=target,
+            bounds=(-1, 1),
+            options={"primal_feasibility_tolerance": 1e-9},
+        )
+        if not solution.success:
+            raise ValueError("Could not check shift modifier support.")
+        if solution.fun >= -1e-9:
+            return False
+        added = False
+        direction = solution.x / scale
+        for block, batches in zip(blocks, intervals):
+            largest = 1e-8
+            row = None
+            for x in batches():
+                change = np.einsum("ij,j->i", x, direction[block])
+                worst = np.argmax(change)
+                if change[worst] > largest:
+                    largest = change[worst]
+                    row = np.zeros((1, len(scale)))
+                    row[0, block] = x[worst] / scale[block]
+            if row is not None:
+                rows.append(row)
+                added = True
+        if not added:
+            return True
+
+
+def _joint_check(equations, design, layouts, slots, pending):
+    """Retain the original rate designs until Stata supplies restrictions."""
+    # The likelihood cache replaces segment and endpoint by cell keys.
+    # Keep references to the original arrays, without copying their data.
+    original = [eq.copy() for eq in equations]
+    columns = [
+        np.concatenate([slots[i] for i in blocks]) for blocks in layouts
+    ]
+
+    def check(constraints):
+        # Include every connected hazard. In particular, a slope with no
+        # exposure in a second hazard can move freely with a separated one.
+        linked = set(pending)
+        used = [np.any(constraints[:, col] != 0, axis=1) for col in columns]
+        while True:
+            active = np.logical_or.reduce([used[j] for j in linked])
+            others = {
+                j for j, mask in enumerate(used) if (mask & active).any()
+            }
+            if others <= linked:
+                break
+            linked.update(others)
+
+        problems, indices = [], []
+        for j in sorted(linked):
+            problem = pending.get(j)
+            if problem is None:
+                blocks = [design[i + 1] for i in layouts[j]]
+                problem = _support_problem(original[j], blocks, full=True)
+            problems.append(problem)
+            indices.append(columns[j])
+        return _separates(problems, constraints[:, np.concatenate(indices)])
+
+    return check
+
+
+def interaction_aliases(equations, design, pairs, restricted, modifiers=None):
     """Find structural aliases involving a fitted interaction coefficient."""
     k = len(equations)
     start = k
@@ -223,23 +437,56 @@ def interaction_aliases(equations, design, pairs, restricted):
         start = end
     widths = [v.shape[1] for v in design[1 : start + 1]]
     slots = np.split(np.arange(sum(widths)), np.cumsum(widths)[:-1])
-    bases, joint = {}, []
-    for j in pairs:
+    modifiers = modifiers or {}
+    bases, affected, pending = {}, [], {}
+    for j in sorted(set(pairs).union(modifiers)):
         blocks = layouts[j]
-        basis = _rate_nullspace(
-            equations[j], [design[i + 1] for i in blocks], True
-        )
+        watch = [-1] if j in pairs else []
+        offsets = np.cumsum([0] + [widths[i] for i in blocks])
+        for trigger, first, count in modifiers.get(j, ()):
+            for band, term in enumerate(range(first, first + count), 1):
+                block = blocks[term]
+                label = f"Hazard {j + 1}, trigger {trigger}, band {band}"
+                if widths[block] < 2:
+                    raise ValueError(
+                        f"{label} has no estimable shift modifiers after "
+                        "factor expansion and omissions."
+                    )
+                watch.extend(range(offsets[term], offsets[term + 1]))
+        rate_blocks = [design[i + 1] for i in blocks]
+        if j in modifiers:
+            problem = _support_problem(equations[j], rate_blocks)
+            if problem is None:
+                # Both shortcuts also establish full exposure rank.
+                continue
+            if _separates([problem]):
+                if not restricted:
+                    raise ValueError(
+                        f"The rate design in hazard {j + 1} with shift "
+                        "modifiers exhibits separation. Combine bands or "
+                        "categories, or impose identifying constraints."
+                    )
+                pending[j] = problem
+        basis = _rate_nullspace(equations[j], rate_blocks, watch)
         if basis.shape[1]:
             if not restricted:
                 raise ValueError(
                     f"The shift interaction in hazard {j + 1} is collinear "
-                    "with other fitted log-rate terms. Remove the interaction "
-                    "or supply identifying constraints."
+                    "with other fitted log-rate terms. Check the active "
+                    "bands or supply identifying constraints."
                 )
             bases[j] = basis
-            joint.append(slots[blocks[-1]][-1])
-    if not joint:
-        return None
+            if j in modifiers:
+                # A restriction could connect this flat direction to a
+                # separated slope in a hazard without any modifiers.
+                pending[j] = problem
+            indices = np.concatenate([slots[i] for i in blocks])
+            affected.extend(indices[watch])
+    separation = None
+    if pending:
+        separation = _joint_check(equations, design, layouts, slots, pending)
+    if not affected:
+        return ([], None, separation) if separation else None
 
     # Restrictions can link otherwise unidentified directions across hazards.
     # Only a deficient, constrained fit needs the other hazards' null spaces.
@@ -248,21 +495,29 @@ def interaction_aliases(equations, design, pairs, restricted):
         basis = bases.get(j)
         if basis is None:
             basis = _rate_nullspace(
-                equations[j], [design[i + 1] for i in blocks], False
+                equations[j], [design[i + 1] for i in blocks]
             )
         if basis.shape[1]:
             indices = np.concatenate([slots[i] for i in blocks])
             span = np.zeros((sum(widths), basis.shape[1]))
             span[indices] = basis
             columns.append(span)
-    return joint, np.column_stack(columns)
+    return affected, np.column_stack(columns), separation
 
 
 def unresolved_interaction(aliases, constraints):
-    """Does an allowed null direction change an interaction coefficient?"""
+    """Recheck unsupported interactions using the actual Stata restrictions."""
     from scipy.linalg import null_space
 
-    joint, basis = aliases
+    affected, basis, separation = aliases
+    if separation is not None and separation(constraints):
+        return (
+            "The constraints still allow separation in the modified "
+            "shift bands. Combine bands or categories, or restrict "
+            "the affected coefficients."
+        )
+    if basis is None:
+        return ""
     c = constraints[:, : len(basis)]
     dot = c @ basis
     # Ignore machine-roundoff violations of a restriction already satisfied
@@ -273,6 +528,11 @@ def unresolved_interaction(aliases, constraints):
     surviving = null_space(
         dot[scale > 0] / scale[scale > 0, None], rcond=1e-10
     )
-    effects = basis[joint]
+    effects = basis[affected]
     tolerance = 1e-9 * np.linalg.norm(effects, axis=1, keepdims=True)
-    return np.any(np.abs(effects @ surviving) > tolerance)
+    if np.any(np.abs(effects @ surviving) > tolerance):
+        return (
+            "The constraints leave an interaction coefficient collinear "
+            "with other fitted log-rate terms."
+        )
+    return ""

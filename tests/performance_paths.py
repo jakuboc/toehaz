@@ -225,6 +225,20 @@ class PerformancePathsTest(unittest.TestCase):
         self.assertIn("cell_bands", cells["second"])
         verify_derivatives(beta, X, wt, raw, cells, True)
 
+    def test_numeric_row_keys(self):
+        # A noncontiguous view of modifier columns can have signed zeros.
+        original = np.array(
+            [[0, 3, 0], [-0.0, 5, 0], [1, 4, 2], [1, 6, 2]], dtype=float
+        )
+        for sample in (original, original.astype(np.int32)):
+            values = sample[:, ::2]
+            snapshot = sample.tobytes()
+            rows, codes = model._unique_rows(values)
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows.dtype, values.dtype)
+            np.testing.assert_array_equal(rows[codes], values)
+            self.assertEqual(sample.tobytes(), snapshot)
+
     def test_extreme_exposure_length(self):
         # Both separate rate factors are finite, but multiplying the time
         # factor by this interval width first would overflow.

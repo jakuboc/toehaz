@@ -1,4 +1,4 @@
-*! version 0.8.0 12dec2026
+*! version 0.8.1 13dec2026
 program define _toehaz_designcheck, rclass
         version 16.1
         if !inlist("`e(cmd)'", "toehaz", "toehazselect") {

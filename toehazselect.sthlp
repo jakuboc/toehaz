@@ -1,5 +1,5 @@
 {smcl}
-{* version 0.8.0, 12dec2026}{...}
+{* version 0.8.1, 13dec2026}{...}
 {title:toehazselect}
 
 {pstd}
@@ -41,6 +41,18 @@ in {help toehaz}. The pooled model, search, and final fit condition on the
 known spell-entry state. It contributes no exposure or incident failure to
 equation {it:j}. Receiving hazards use its fitted shifts from entry.
 The final fit saves the indicator name for prediction.
+
+{pstd}
+Use {cmd:shiftcov}{it:j}{cmd:()} exactly as in {help toehaz}.
+For example, {cmd:shift3(@2 offer) shiftcuts3(3)}
+{cmd:shiftcov3(1: c.score ib0.plan, 2: c.age)} fits separate slopes
+in each of two elapsed-time bands for each trigger. The pooled fit,
+candidate scores, and final refit use the same covariate lists, factor
+references, and band definitions. Specify main effects in {cmd:x3()}.
+The search selects frailty support while retaining the specified
+modifiers. Restrictions on the slopes use their usual equation names,
+such as {cmd:[post3_1_2]score}. The final fit saves the lists for
+{cmd:predict} and {help toehazmargins}.
 
 {title:Model and search}
 
@@ -94,11 +106,18 @@ at the floor. BIC is a descriptive complexity penalty in this mixture model.
 can enter. {cmd:starts()} gives the number of additional independent starts
 on the largest candidate support, default 3. At a cap below the full grid,
 the starts use the largest face reached by the forward search.
-{cmd:warmstart(}{it:name}{cmd:)} also refits a previously stored
-{cmd:toehazselect} solution and includes it in the search. Its structural
-coefficient names must match, and its occupied cells must satisfy the current
-cap and exclusions. The pooled fit and smaller candidate sizes are still
-checked.
+
+{pstd}
+{cmd:warmstart(}{it:name}{cmd:)} adds a refit of a stored, converged
+{cmd:toehazselect} solution to the search. Use the same duration variables
+in the same order. The command sets aside the frailty gaps and logits
+when comparing the stored fit with the new pooled model. All remaining
+equation and coefficient names must match in order, including any
+{cmd:shiftcov}{it:j}{cmd:()} terms. The occupied cells must satisfy the
+current cap and exclusions. The search still checks the pooled fit and
+smaller candidate sizes.
+
+{pstd}
 {cmd:exclude(p010 p110)} imposes exact zero probability on those cells at
 every stage. An old constraint fixing a logit at -30 specifies small positive
 odds, so substituting {cmd:exclude()} changes that restriction to an exact zero.
@@ -120,11 +139,12 @@ are removed after estimation.
 
 {pstd}
 {cmd:constraints()} accepts restrictions on the structural hazard equations,
-including duration, calendar and trigger coefficients, that can also be
-imposed in the pooled model. The same restrictions apply throughout the
-search and final fit. The selector rejects constraints referencing frailty
-gap or logit equations. The search supplies its own starts and requires
-joint frailty. {cmd:iterate()} limits each structural optimization, including retries.
+including restrictions linking modifier slopes across bands or hazards.
+Every constraint must be defined and valid for the pooled model. The same
+restrictions apply throughout the search and final fit. The selector
+rejects constraints referencing frailty gap or logit equations. The search
+supplies its own starts and requires joint frailty. {cmd:iterate()} limits
+each structural optimization, including retries.
 
 {pstd}
 Progress appears by default. During pooled setup, the bar counts hazards

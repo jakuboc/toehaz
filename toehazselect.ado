@@ -1,4 +1,4 @@
-*! version 0.8.0 12dec2026
+*! version 0.8.1 13dec2026
 program define toehazselect, eclass
         version 16.1
         if replay() {
@@ -117,6 +117,12 @@ program define _toehazselect_fit, eclass
                 matrix `seedb' = e(b)
                 matrix `seedg' = e(gaps)
                 matrix `seedp' = e(mixing)
+
+                * A singleton has no gap or logit equations.
+                if e(points) > 1 {
+                        local p = colsof(`seedb') - `k' - e(points) + 1
+                        matrix `seedb' = `seedb'[1, 1..`p']
+                }
         }
 
         `poolquiet' toehaz `varlist' if `touse', `options' ///
@@ -138,14 +144,11 @@ program define _toehazselect_fit, eclass
         }
         if "`warmstart'" != "" {
                 local seedstripe : colfullnames `seedb'
-                local p = colsof(`pooled')
-                forvalues i = 1/`p' {
-                        local one : word `i' of `stripe'
-                        local two : word `i' of `seedstripe'
-                        if "`one'" != "`two'" {
-                                display as error "Starting estimate has a different structural design."
-                                exit 503
-                        }
+                local same : list seedstripe == stripe
+                if !`same' {
+                        display as error "Starting estimate has a " ///
+                                "different structural design."
+                        exit 503
                 }
         }
         if `progress' {

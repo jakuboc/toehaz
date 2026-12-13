@@ -1,4 +1,4 @@
-*! version 0.8.0 12dec2026
+*! version 0.8.1 13dec2026
 program define toehaz, eclass
         version 16.1
 
@@ -21,6 +21,7 @@ program define toehaz, eclass
                         DURation`j'(numlist ascending >0) ///
                         DURINT`j'(varlist fv numeric) SHIFT`j'(string) ///
                         SHIFTCuts`j'(numlist ascending >0) ///
+                        SHIFTCOV`j'(string) ///
                         SHIFTSTOPS`j'(string) CLOSED`j' ///
                         ENTRYActive`j'(varname numeric) ///
                         SHIFTINTERact`j'(numlist integer >0 min=2 max=2)
@@ -71,6 +72,18 @@ program define toehaz, eclass
                         exit 198
                 }
                 local covars `x`j'' `durint`j''
+                if "`shiftcov`j''" != "" {
+                        local n : word count `shift`j''
+                        if inlist("`shift`j''", "", "none") {
+                                local n = `hazards' == 2 & "`shift`j''" == ""
+                        }
+                        _toehaz_shiftcov `j' `n' `shiftcov`j''
+                        local positions`j' `r(positions)'
+                        foreach pos of local positions`j' {
+                                local z`j'_`pos' `r(z`pos')'
+                                local covars `covars' `z`j'_`pos''
+                        }
+                }
                 if "`covars'" != "" {
                         quietly fvrevar `covars', list
                         markout `touse' `r(varlist)'
@@ -509,9 +522,21 @@ program define toehaz, eclass
                                 local keys `keys' until`j'_`number'
                         }
                         local bands = 1 + wordcount("`shiftcuts`j''")
-                        forvalues k = 1/`bands' {
-                                local eqs `eqs' (post`j'_`number'_`k':)
+                        local rhs
+                        if "`z`j'_`number''" != "" {
+                                local rhs = "= `z`j'_`number''"
                         }
+                        forvalues k = 1/`bands' {
+                                local eqs `eqs' (post`j'_`number'_`k': `rhs')
+                        }
+                }
+                if "`positions`j''" != "" {
+                        tempname modified
+                        local row : subinstr local positions`j' " " ",", all
+                        matrix `modified' = (`row')
+                        local mats `mats' `modified'
+                        local mkeys `mkeys' shiftcov`j'
+                        local interaction 1
                 }
                 if "`shiftinteract`j''" != "" {
                         gettoken left right : shiftinteract`j'
@@ -592,9 +617,20 @@ program define toehaz, eclass
                 }
         }
 
-        if "`startmethod'" == "em" {
+        * Check user numbers before allocating temporary gap restrictions.
+        foreach c of local constraints {
+                constraint get `c'
+                if !r(defined) {
+                        display as error "Constraint `c' is not defined."
+                        exit 111
+                }
+        }
+
+        if "`startmethod'" == "em" | "`constraints'" != "" {
                 tempname previous
                 _estimates hold `previous', restore nullok
+        }
+        if "`startmethod'" == "em" {
                 local emopt emsteps(`emsteps') pooleqs(`pooleqs') ///
                         mixnames(`mixnames')
         }
@@ -656,6 +692,10 @@ program define toehaz, eclass
                 ereturn scalar shortened`j' = `trimmed`j''
                 ereturn local duration`j' "`duration`j''"
                 ereturn local durint`j' "`durint`j''"
+                ereturn local shiftcov`j' "`shiftcov`j''"
+                foreach pos of local positions`j' {
+                        ereturn local shiftcov`j'_`pos' "`z`j'_`pos''"
+                }
                 ereturn local shiftinteract`j' "`shiftinteract`j''"
                 ereturn local shiftstops`j' "`shiftstops`j''"
                 ereturn local shift`j' "`shift`j''"
@@ -725,7 +765,7 @@ program define toehaz, eclass
         if "`notable'" == "" {
                 _toehaz_display, level(`level')
         }
-        if "`startmethod'" == "em" {
+        if "`previous'" != "" {
                 _estimates unhold `previous', not
         }
 end
@@ -773,6 +813,48 @@ program define _toehaz_calgrid, rclass
         return local names "`names'"
 end
 
+program define _toehaz_shiftcov, rclass
+        version 16.1
+        gettoken j 0 : 0
+        gettoken n pending : 0
+
+        * Each comma starts a new trigger, not a new command option.
+        while strtrim("`pending'") != "" {
+                gettoken block pending : pending, parse(",") bind
+                gettoken pos block : block, parse(":")
+                gettoken colon block : block, parse(":")
+                local pos = strtrim("`pos'")
+                if !regexm("`pos'", "^[1-9][0-9]*$") | ///
+                        real("`pos'") > `n' | strtrim("`colon'") != ":" | ///
+                        strtrim("`block'") == "" {
+                        display as error "In shiftcov`j'(), give a trigger " ///
+                                "position in shift`j'() followed by : " ///
+                                "and a numeric factor-variable list."
+                        exit 198
+                }
+                local repeated : list pos in positions
+                if `repeated' {
+                        display as error "Repeated position `pos' in " ///
+                                "shiftcov`j'(). Combine its covariates."
+                        exit 198
+                }
+
+                local 0 `block'
+                syntax varlist(numeric fv)
+                return local z`pos' "`varlist'"
+                local positions `positions' `pos'
+
+                if "`pending'" != "" {
+                        gettoken comma pending : pending, parse(",")
+                        if strtrim("`pending'") == "" {
+                                display as error "Incomplete shiftcov`j'()."
+                                exit 198
+                        }
+                }
+        }
+        return local positions "`positions'"
+end
+
 program define _toehaz_run, eclass
         version 16.1
         syntax anything [if], OTHER(varlist) NAMES(string) ///
@@ -800,8 +882,15 @@ program define _toehaz_run, eclass
         if "`poolsetup'" == "" {
                 local poolsetup toehaz_ll
         }
+        local nmix : word count `mixnames'
         if "`constraints'" != "" {
                 local restrict constraints(`constraints')
+                if `emsteps' {
+                        tempname cns poolcns
+                        local projection nmix(`nmix') full(`cns') ///
+                                pooled(`poolcns')
+                }
+                _toehaz_constraints `anything' `if', `restrict' `projection'
         }
         if "`frailty'" == "none" {
                 local hessian pyhessian
@@ -816,13 +905,8 @@ program define _toehaz_run, eclass
         local show = cond(c(noisily), "noisily", "quietly")
         if `emsteps' {
                 tempname poolinit pooled tail template omit emhistory
-                local nmix : word count `mixnames'
 
                 if "`constraints'" != "" {
-                        tempname cns poolcns
-                        _toehaz_em_constraints `anything' `if', ///
-                                constraints(`constraints') nmix(`nmix') ///
-                                full(`cns') pooled(`poolcns')
                         capture confirm matrix `poolcns'
                         if !_rc {
                                 local poolrestrict constraints(`poolcns')
@@ -993,13 +1077,17 @@ program define _toehaz_run, eclass
         }
 end
 
-program define _toehaz_em_constraints, eclass
+program define _toehaz_constraints, eclass
         version 16.1
-        syntax anything [if], Constraints(numlist) NMIX(integer) ///
-                FULL(name) POOLED(name)
+        syntax anything [if], Constraints(numlist) [NMIX(integer 0) ///
+                FULL(name) POOLED(name)]
         tempname b0 V omitted
 
-        * Ask ml for its expanded coefficient stripe, including omitted terms.
+        /*
+        ml can silently discard individual restrictions in a longer list.
+        Validate the whole list against its expanded coefficient names,
+        keeping omitted FV terms in place. EM also needs the pooled rows.
+        */
         quietly ml model d2 mlad_ll `anything' `if', nopreserve
         capture mata: Mopt_get_b0()
         local rc = _rc
@@ -1008,14 +1096,19 @@ program define _toehaz_em_constraints, eclass
                 exit `rc'
         }
 
-        quietly _ms_omit_info `b0'
-        matrix `omitted' = r(omit)
+        if `nmix' {
+                quietly _ms_omit_info `b0'
+                matrix `omitted' = r(omit)
+        }
         matrix `V' = `b0'' * `b0'
         ereturn post `b0' `V'
         matrix makeCns `constraints'
-        matrix `full' = get(Cns)
-        mata: _toehaz_pool_constraints("`full'", "`pooled'", ///
-                "`omitted'", `nmix')
+
+        if `nmix' {
+                matrix `full' = get(Cns)
+                mata: _toehaz_pool_constraints("`full'", "`pooled'", ///
+                        "`omitted'", `nmix')
+        }
 end
 
 program define _toehaz_display

@@ -1,9 +1,9 @@
 v 3
 d toehaz - Multivariate timing-of-events models with mlad and JAX
-d Version 0.8.0
+d Version 0.8.1
 d Requires Stata 16.1 or later and mlad with a configured Python runtime.
 d Use the mlad fork 1.3.4 or later for analytical estimation derivatives.
-d Distribution-Date: 20261212
+d Distribution-Date: 20261213
 f toehaz.ado
 f toehaz_ll.py
 f toehaz_derivatives.py
@@ -32,3 +32,4 @@ f _toehaz_runtime.ado
 f _toehaz_designcheck.ado
 f toehaz_design.py
 f toehaz_intervention_example.do
+f toehaz_shiftcov_example.do

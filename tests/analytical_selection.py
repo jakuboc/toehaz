@@ -13,6 +13,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import toehaz_ll as model
+import toehaz_select_setup as selection
 from toehaz_search import Profile, search
 from toehaz_select_setup import _search_operators, _structural_functions
 
@@ -38,6 +39,126 @@ def reference_score(data, design):
 
 
 class SelectionScores(unittest.TestCase):
+    def test_failure_scores_are_local_to_the_sample(self):
+        # The failures move across the cut. Equal-sized samples
+        # must not share endpoint counts, including in a subset search.
+        n = 64
+        ones = jnp.ones((n, 1))
+        design = [[], ones, ones, ones]
+        b = np.zeros(3)
+        row = np.arange(n)
+        for move in (False, True):
+            data = {
+                "stop1": 1.0 + row % 2,
+                "fail1": (row % 2 == int(move)).astype(float),
+                "dur1": [2.0],
+                "stop2": np.ones(n),
+                "fail2": np.ones(n),
+                "evaluate": 1,
+            }
+            model.mlad_setup(data)
+            model.mlad_setup_design(data, design)
+            fixed = selection._failure_scores(data, design)
+            self.assertIsNone(fixed[1])
+            with patch.object(
+                selection, "_failure_score", side_effect=AssertionError
+            ):
+                _, gradient, _ = _structural_functions(
+                    data, design, events=fixed
+                )
+                submodel = selection._independent_hazards(
+                    data,
+                    design,
+                    b,
+                    np.eye(3),
+                    0.0,
+                    dict(floor=-30.0, iterate=20, floortol=1e-6),
+                    events=fixed,
+                )
+                profile, columns, _ = submodel((0,))
+                for scale in (0.25, 1.0):
+                    w = np.full((n, 2), scale)
+                    score = gradient(b, w)
+                    self.assertEqual(score[-1], int(move) * (n // 2))
+                    np.testing.assert_allclose(
+                        profile.gradient(b[columns], w[:, :1]), score[columns]
+                    )
+
+    def test_start_projection(self):
+        rng = np.random.default_rng(216)
+        adjustment = rng.normal(size=7)
+        for count in (0, 2, 7):
+            constraints = rng.normal(size=(count, 7))
+            profile = Profile(
+                np.zeros(7),
+                np.diag(np.arange(7)),
+                constraints,
+                np.ones((5, 2)),
+                [1, 6],
+                None,
+                None,
+                floor=-30,
+                iterate=20,
+                floortol=1e-6,
+            )
+            step = profile.transform
+            expected = step @ np.linalg.lstsq(step, adjustment, rcond=None)[0]
+            actual = profile.project(adjustment)
+            np.testing.assert_allclose(actual, expected, atol=1e-10)
+            np.testing.assert_allclose(constraints @ actual, 0.0, atol=1e-12)
+
+    def test_large_constrained_projection(self):
+        # Exercise the matrix sizes used in a multivariate support search.
+        rng = np.random.default_rng(411)
+        x = rng.normal(size=(100, 100))
+        covariance = x.T.dot(x) / 100
+        constraints = rng.normal(size=(3, 100))
+        adjustment = rng.normal(size=100)
+        with np.errstate(divide="raise", over="raise", invalid="raise"):
+            profile = Profile(
+                np.zeros(100),
+                covariance,
+                constraints,
+                np.ones((100, 5)),
+                np.arange(5),
+                None,
+                None,
+                floor=-30,
+                iterate=20,
+                floortol=1e-6,
+            )
+            step = profile.project(adjustment)
+        self.assertTrue(np.isfinite(profile.transform).all())
+        np.testing.assert_allclose(constraints.dot(step), 0.0, atol=1e-12)
+        np.testing.assert_allclose(profile.project(step), step, atol=1e-12)
+
+    def test_extreme_log_rates_with_offsetting_widths(self):
+        n = 12
+        ones = jnp.ones((n, 1))
+        design = [[], ones, ones, ones]
+        for rate, width in ((710.0, 1e-300), (-710.0, 1e307)):
+            raw = dict(
+                stop1=np.full(n, width),
+                fail1=np.zeros(n),
+                trigger1_1=np.zeros(n),
+                stop2=np.ones(n),
+                fail2=np.zeros(n),
+                evaluate=1,
+            )
+            model.mlad_setup(raw)
+            b = np.array([rate, 0.0, 0.0])
+            total = n * np.exp(rate + np.log(width))
+            for cached in (False, True):
+                if cached:
+                    model.mlad_setup_design(raw, design)
+                _, _, linearize = _structural_functions(raw, design)
+                event, H, score = linearize(b)
+                self.assertEqual(event, 0.0)
+                np.testing.assert_allclose(H[:, 0].sum(), total, rtol=1e-12)
+                np.testing.assert_allclose(
+                    score(np.ones((n, 2))), [-total, -n, -total], rtol=1e-12
+                )
+
     def test_intervals_and_subject_weights(self):
         n = 192
         row = np.arange(n)

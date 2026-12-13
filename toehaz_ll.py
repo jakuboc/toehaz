@@ -231,6 +231,9 @@ def _prepare_equation(data, j, overlap=None):
         "duration_terms": jnp.empty(
             _vector(data, f"dur{j}").size if f"dur{j}" in data else 0
         ),
+        # A group's column in segment/endpoint selects one of its bands.
+        # Encode counts in static shapes without storing another data array.
+        "band_groups": tuple(jnp.empty((len(g), 0)) for _, g, _ in groups),
     }
 
 
@@ -247,6 +250,7 @@ def mlad_setup(data, progress=None):
     counts = []
     overlap = []
     pairs = []
+    modifiers = {}
     validate = not int(data.get("evaluate", 0))
     restricted = "overlaprestricted" in data
     if progress:
@@ -255,6 +259,15 @@ def mlad_setup(data, progress=None):
         eq = _prepare_equation(data, j, overlap if validate else None)
         if validate and f"pair{j}" in data:
             pairs.append(completed - 1)
+        if validate and f"shiftcov{j}" in data:
+            bands = 1 + np.size(data.get(f"lag{j}", []))
+            offset = sum(
+                np.size(data.get(f"{key}{j}", [])) for key in ("dur", "cal")
+            )
+            modifiers[completed - 1] = [
+                (k, 1 + offset + (k - 1) * bands, bands)
+                for k in _vector(data, f"shiftcov{j}").astype(int)
+            ]
         equations[name] = eq
         counts.append(
             np.count_nonzero(data[f"stop{j}"])
@@ -269,8 +282,8 @@ def mlad_setup(data, progress=None):
     subject = data.get("subject")
     data.clear()
     data.update(equations)
-    if pairs:
-        data["check_interactions"] = pairs, restricted
+    if pairs or modifiers:
+        data["check_interactions"] = pairs, restricted, modifiers
     if subject is not None:
         _, first, owner = np.unique(
             np.asarray(subject).ravel(), return_index=True, return_inverse=True
@@ -326,8 +339,11 @@ def overlap_error(checks, stripes=(), restrictions=None):
             c = restrictions
             base = c[:, eq == f"hazard{j}:_cons"].sum(axis=1)
             joint = c[:, eq == f"postjoint{j}:_cons"].sum(axis=1)
+            intercept = np.char.endswith(eq, ":_cons")
             a, b = (
-                c[:, np.char.startswith(eq, f"post{j}_{p}_")].sum(axis=1)
+                c[:, intercept & np.char.startswith(eq, f"post{j}_{p}_")].sum(
+                    axis=1
+                )
                 for p in pair
             )
             # The intercept changes all four states; each main effect
@@ -361,17 +377,38 @@ def check_stata_interactions():
 
     from toehaz_design import unresolved_interaction
 
+    global overlap_aliases
     stripes = Macro.getLocal("stripe").split()[:-1]
     c = np.asarray(Matrix.get(Macro.getLocal("restrictions")))[:, :-1]
     error = overlap_error(overlap_checks, stripes, c)
     if not error and overlap_aliases is not None:
         omit = np.asarray(Matrix.get(Macro.getLocal("omitted")), dtype=bool)[0]
-        if unresolved_interaction(overlap_aliases, c[:, ~omit]):
-            error = (
-                "The constraints leave the shift interaction collinear with "
-                "other fitted log-rate terms."
-            )
+        try:
+            error = unresolved_interaction(overlap_aliases, c[:, ~omit])
+        finally:
+            # A restricted separation check can retain the design arrays.
+            overlap_aliases = None
     Macro.setLocal("support_error", error)
+
+
+def _share_modifiers(equations, design, modifiers):
+    """Keep only one spell-level design per modified trigger in mlad."""
+    offset = len(equations)
+    for j, eq in enumerate(equations):
+        for trigger, first, count in modifiers.get(j, ()):
+            base = offset + first
+            z = design[base]
+            for i in range(base + 1, base + count):
+                if design[i] is z:
+                    continue
+                if not np.array_equal(design[i], z):
+                    raise ValueError(
+                        f"Hazard {j + 1}, trigger {trigger} has inconsistent "
+                        "modifier columns across elapsed-time bands."
+                    )
+                if isinstance(design, list):
+                    design[i] = z
+        offset += eq["terms"].size
 
 
 def mlad_setup_design(data, X):
@@ -381,46 +418,83 @@ def mlad_setup_design(data, X):
         from toehaz_design import interaction_aliases
 
         global overlap_aliases
-        pairs, restricted = data.pop("check_interactions")
-        overlap_aliases = interaction_aliases(equations, X, pairs, restricted)
+        pairs, restricted, modifiers = data.pop("check_interactions")
+        if modifiers:
+            _share_modifiers(equations, X, modifiers)
+        overlap_aliases = interaction_aliases(
+            equations, X, pairs, restricted, modifiers=modifiers
+        )
     first_time_design = len(equations) + 1
     for j, eq in enumerate(equations, 1):
         if eq["terms"].size and eq["width"].size:
-            _cache_cells(eq, X[first_time_design])
+            end = first_time_design + eq["terms"].size
+            _cache_cells(eq, X[first_time_design:end])
         toehaz_sparse.attach(eq, X[j])
         first_time_design += eq["terms"].size
+
+
+def _slope_groups(eq, design):
+    """Band column and local equation slice for each modified clock."""
+    # Intercept-only Python evaluations may omit all time design blocks.
+    if not design:
+        return ()
+    clocks = eq.get("band_groups", ())
+    # Older exported designs allowed slopes only on the duration clock.
+    if not clocks and "duration_terms" in eq and eq["duration_terms"].size:
+        clocks = (eq["duration_terms"],)
+    groups = []
+    start = 0
+    for column, bands in enumerate(clocks):
+        stop = start + len(bands)
+        if design[start].shape[1] > 1:
+            groups.append((column, start, stop))
+        start = stop
+    return tuple(groups)
+
+
+def _unique_rows(values):
+    """Group numeric rows by fixed-width keys without sorting row indices."""
+    if np.issubdtype(values.dtype, np.floating):
+        # A signed zero must not create another profile. Adding zero also
+        # packs strided slope columns without modifying the original design.
+        values = np.add(values, 0, order="C")
+    else:
+        values = np.ascontiguousarray(values)
+    width = values.shape[1]
+    key = np.dtype((np.void, width * values.itemsize))
+    rows, inverse = np.unique(values.view(key).ravel(), return_inverse=True)
+    return rows.view(values.dtype).reshape(-1, width), inverse.ravel()
 
 
 def _cache_cells(eq, design):
     segment = np.asarray(eq["segment"])
     endpoint = np.asarray(eq["endpoint"])
-    has_slopes = eq["duration_terms"].size and design.shape[1] > 1
-    if has_slopes:
-        covars, profile = np.unique(
-            np.asarray(design)[:, :-1], axis=0, return_inverse=True
+    groups = _slope_groups(eq, design)
+    if groups:
+        # One design per modified clock suffices, even for many lag bands.
+        columns = [np.asarray(design[start])[:, :-1] for _, start, _ in groups]
+        profile_design = (
+            columns[0] if len(columns) == 1 else np.column_stack(columns)
         )
+        covars, profile = _unique_rows(profile_design)
         if len(covars) > 1 and 2 * len(covars) > len(endpoint):
             return
-        profile = profile.ravel().astype(np.int32)
+        profile = profile.astype(np.int32)
 
     bands = np.concatenate((segment, endpoint))
-    if has_slopes:
+    if groups:
         ids = np.concatenate((profile[np.asarray(eq["owner"])], profile))
         bands = np.column_stack((bands, ids))
 
-    # Sorting fixed-width integer keys avoids building a dense product of
-    # duration bands, calendar periods, trigger bands and covariate levels.
-    row_bytes = np.dtype((np.void, bands.shape[1] * bands.itemsize))
-    keys = bands.view(row_bytes).ravel()
-    _, first, inverse = np.unique(keys, return_index=True, return_inverse=True)
-    if 2 * len(first) > len(keys):
+    # Keep only combinations seen at an endpoint or on a positive interval.
+    cells, inverse = _unique_rows(bands)
+    if 2 * len(cells) > len(bands):
         return
-    cells = bands[first]
-    if has_slopes:
+    if groups:
         eq["cell_covars"] = jnp.asarray(covars[cells[:, -1]])
         cells = cells[:, :-1]
 
-    inverse = inverse.ravel().astype(np.int32)
+    inverse = inverse.astype(np.int32)
     eq["cell_bands"] = jnp.asarray(cells)
     eq["segment"] = jnp.asarray(inverse[: len(segment)])
     eq["endpoint"] = jnp.asarray(inverse[len(segment) :])
@@ -437,13 +511,21 @@ def _cache_cells(eq, design):
     eq["factor_limit"] = jnp.asarray(headroom / 4)
 
 
-def _combined_rates(xb, eq, intercept, interaction):
-    """Combine offsetting log rates before exponentiation."""
+def _combined_exposure(xb, eq, intercept, interaction):
+    """Include log interval length before exponentiating extreme rates."""
     segment = eq["segment"]
     log_rate = xb[eq["owner"]] + intercept[segment]
     if interaction is not None:
         log_rate += interaction[segment]
-    return jnp.exp(log_rate)
+    return jnp.exp(log_rate + jnp.log(eq["width"]))
+
+
+def _band_effect(bands, column, start, slopes, covars):
+    """Select the active local band, leaving zero for an inactive clock."""
+    index = bands[:, column]
+    if start:
+        index = jnp.maximum(index - start, 0)
+    return (covars * slopes[index]).sum(axis=1)
 
 
 def _cell_hazard(
@@ -455,14 +537,22 @@ def _cell_hazard(
     effects = intercept
     interaction = None
     log_end = xb + intercept[endpoint]
-    if slopes is not None:
-        interaction = (eq["cell_covars"] * slopes[bands[:, 0]]).sum(axis=1)
+    if slopes:
+        offset = 0
+        interaction = 0
+        for column, start, coefficients in slopes:
+            end = offset + coefficients.shape[1]
+            covars = eq["cell_covars"][:, offset:end]
+            interaction += _band_effect(
+                bands, column, start, coefficients, covars
+            )
+            offset = end
         effects = intercept + interaction
         log_end += interaction[endpoint]
 
-    def integrate(rate):
+    def integrate(exposure):
         return segment_sum(
-            eq["width"] * rate,
+            exposure,
             owner,
             num_segments=xb.size,
             indices_are_sorted=True,
@@ -471,18 +561,18 @@ def _cell_hazard(
     def factored():
         rates = jnp.exp(effects)
         total = (
-            integrate(rates[segment])
+            integrate(eq["width"] * rates[segment])
             if cell_integral is None
             else cell_integral(rates)
         )
         return jnp.exp(xb) * total
 
     def combined():
-        return integrate(_combined_rates(xb, eq, intercept, interaction))
+        return integrate(_combined_exposure(xb, eq, intercept, interaction))
 
     limit = eq["factor_limit"]
     safe = jnp.all(jnp.abs(xb) < limit) & jnp.all(jnp.abs(effects) < limit)
-    if slopes is not None:
+    if slopes:
         safe &= jnp.all(jnp.abs(intercept) < limit)
     result = eq["fail"] * log_end, lax.cond(safe, factored, combined)
     if return_parts:
@@ -495,17 +585,18 @@ def _hazard(xb, beta, design, eq, cell_integral=None, *, return_parts=False):
         result = eq["fail"] * xb, jnp.exp(xb + eq["log_time"])
         return (*result, ()) if return_parts else result
 
-    # Each time equation ends with its intercept. Duration equations may
-    # also carry slopes, with exactly the same design in each later band.
+    # Each time equation ends with its intercept. Duration and trigger
+    # equations can carry slopes, with one common design per clock.
     multipliers = jnp.stack(
         [jnp.zeros((), dtype=xb.dtype)] + [b[-1] for b in beta]
     )
-    ndur = eq["duration_terms"].size
-    slopes = None
-    if ndur and beta[0].size > 1:
-        slopes = jnp.stack(
-            [jnp.zeros_like(beta[0][:-1])] + [b[:-1] for b in beta[:ndur]]
+    slopes = []
+    for column, start, stop in _slope_groups(eq, design):
+        coefficients = jnp.stack(
+            [jnp.zeros_like(beta[start][:-1])]
+            + [b[:-1] for b in beta[start:stop]]
         )
+        slopes.append((column, start, coefficients))
     if "cell_bands" in eq:
         return _cell_hazard(
             xb,
@@ -518,12 +609,15 @@ def _hazard(xb, beta, design, eq, cell_integral=None, *, return_parts=False):
     log_end = xb + multipliers[eq["endpoint"]].sum(axis=1)
     owner = eq["owner"]
     log_rate = xb[owner] + multipliers[eq["segment"]].sum(axis=1)
-    if slopes is not None:
-        covars = design[0][:, :-1]
-        # Duration is the first band column. Only select the active slopes.
-        log_end += (covars * slopes[eq["endpoint"][:, 0]]).sum(axis=1)
-        log_rate += (covars[owner] * slopes[eq["segment"][:, 0]]).sum(axis=1)
-    contributions = eq["width"] * jnp.exp(log_rate)
+    for column, start, coefficients in slopes:
+        covars = design[start][:, :-1]
+        log_end += _band_effect(
+            eq["endpoint"], column, start, coefficients, covars
+        )
+        log_rate += _band_effect(
+            eq["segment"], column, start, coefficients, covars[owner]
+        )
+    contributions = jnp.exp(log_rate + jnp.log(eq["width"]))
     total = segment_sum(
         contributions,
         owner,
@@ -693,6 +787,10 @@ def python_hessian(beta, X, wt, M):
     start = len(equations)
     if len(beta) != start + sum(eq["terms"].size for eq in equations):
         raise ValueError("Blockwise Hessian requires frailty(none).")
+
+    if "first_spell" in M:
+        # Match the subject weights in _row_contributions for every spell.
+        wt = wt.ravel()[M["first_spell"]][M["spell_owner"]]
 
     # Stata places all baseline coefficients before the time effects.
     blocks, baseline_order, time_order = [], [], []

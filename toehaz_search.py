@@ -220,17 +220,23 @@ class Profile:
         self.intercepts = intercepts
         self.summary, self.gradient = summary, gradient
         self.floor, self.iterate, self.floortol = floor, iterate, floortol
-        basis = (
-            null_space(restrictions)
-            if restrictions.size
-            else np.eye(len(base))
-        )
-        v = basis.T.dot(covariance).dot(basis) * self.n
+        self.basis = null_space(restrictions) if restrictions.size else None
+        v = covariance
+        if self.basis is not None:
+            v = self.basis.T.dot(v).dot(self.basis)
+        v = v * self.n
         values, vectors = np.linalg.eigh((v + v.T) / 2)
-        self.transform = basis.dot(
-            vectors * np.sqrt(np.clip(values, 1e-7, 1e8))
+        scaled = vectors * np.sqrt(np.clip(values, 1e-7, 1e8))
+        self.transform = (
+            scaled if self.basis is None else self.basis.dot(scaled)
         )
-        self.nstruct = basis.shape[1]
+        self.nstruct = len(values)
+
+    def project(self, adjustment):
+        """Keep a starting-value adjustment in the feasible directions."""
+        if self.basis is None:
+            return adjustment
+        return self.basis.dot(self.basis.T.dot(adjustment))
 
     def _solve(self, cells, beta0, gaps0, fixed):
         bits = self.bits[list(cells)]
@@ -406,15 +412,15 @@ class Profile:
             last_shares = None
             return optimize(10)
 
-    def fit(self, cells, parent, scale, embedded=False):
+    def _start(self, cells, parent, scale):
+        """Adjust intercepts for the proposed support and initial gaps."""
         bits = self.bits[list(cells)]
         varying = np.ptp(bits, axis=0).astype(bool)
         gaps = np.where(varying, -scale, 0.0)
-        beta = self.base.copy()
+        beta = self.base if parent is None else parent.beta
         p0 = np.full(len(cells), 1 / len(cells))
         old_mean = np.ones(self.k)
         if parent is not None:
-            beta = parent.beta.copy()
             old = np.ptp(self.bits[list(parent.support)], axis=0).astype(bool)
             gaps[old & varying] = np.clip(parent.gaps[old & varying], -8, -0.2)
             old_mean = parent.weights.dot(np.exp(self.bits * parent.gaps))
@@ -427,14 +433,15 @@ class Profile:
         adjustment[self.intercepts] = np.log(
             old_mean / p0.dot(np.exp(bits * gaps))
         )
-        if np.any(adjustment):
-            beta += self.transform.dot(
-                np.linalg.lstsq(self.transform, adjustment, rcond=None)[0]
-            )
+        return beta + self.project(adjustment), gaps
+
+    def fit(self, cells, parent, scale, embedded=False):
         if embedded:
             # At the parent's locations the full simplex contains its weights.
             # Other starts can move away from stationary singleton margins.
             beta, gaps = parent.beta, parent.gaps
+        else:
+            beta, gaps = self._start(cells, parent, scale)
         fit = self._solve(cells, beta, gaps, np.zeros(self.k, bool))
         # Changing a constant one-bit to a normalized singleton shifts the
         # intercept. Refit under the original structural restrictions.
@@ -451,13 +458,7 @@ class Profile:
         beta = fit.beta.copy()
         adjustment = np.zeros_like(beta)
         adjustment[self.intercepts] = bits[0] * ~varying * fit.gaps
-        if np.any(adjustment):
-            # Preserve feasibility of structural restrictions when changing
-            # the reference intercept for a now-singleton marginal.
-            basis = self.transform
-            beta += basis.dot(
-                np.linalg.lstsq(basis, adjustment, rcond=None)[0]
-            )
+        beta += self.project(adjustment)
         fit = self._solve(fit.support, beta, gaps, fit.fixed & varying)
         fit.floor_checks[fit.fixed] = previous.floor_checks[fit.fixed]
         if len(fit.support) < len(previous.support):

@@ -96,20 +96,44 @@ def _search_operators(data, design):
     ]
 
 
-def _time_score(eq, bands, covars, weight):
-    """Sum a residual per active band, including duration-specific slopes."""
+def _time_score(eq, design, bands, weight, owner=None):
+    """Sum each residual into the active bands in Stata coefficient order."""
     count = eq["terms"].size
     intercepts = sum(segment_sum(weight, band, count + 1) for band in bands.T)[
         1:
     ]
-    if covars is None:
+    blocks = []
+    offset = column = 0
+    for group, start, stop in ll._slope_groups(eq, design):
+        if start > offset:
+            blocks.append(intercepts[offset:start])
+
+        # All bands of a trigger use the same covariates. Work with only
+        # that group's columns, whether per cell, endpoint or interval.
+        if "cell_covars" in eq:
+            end = column + design[start].shape[1] - 1
+            covars = eq["cell_covars"][:, column:end]
+            column = end
+        else:
+            covars = design[start][:, :-1]
+            if owner is not None:
+                covars = covars[owner]
+
+        # Zero is the inactive band. Other codes are global term indices.
+        active = bands[:, group]
+        if start:
+            active = jnp.maximum(active - start, 0)
+        slopes = segment_sum(
+            weight[:, None] * covars, active, stop - start + 1
+        )
+        block = jnp.column_stack((slopes[1:], intercepts[start:stop]))
+        blocks.append(block.ravel())
+        offset = stop
+    if not blocks:
         return intercepts
-    duration = eq["duration_terms"].size
-    slopes = segment_sum(weight[:, None] * covars, bands[:, 0], duration + 1)[
-        1:
-    ]
-    first = jnp.column_stack((slopes, intercepts[:duration]))
-    return jnp.concatenate((first.ravel(), intercepts[duration:]))
+    if offset < count:
+        blocks.append(intercepts[offset:])
+    return jnp.concatenate(blocks)
 
 
 def _cell_exposure(eq, parts, weights, integral):
@@ -128,14 +152,39 @@ def _cell_exposure(eq, parts, weights, integral):
         return total * jnp.exp(effects)
 
     def combined():
-        rates = ll._combined_rates(xb, eq, intercept, interaction)
-        used = eq["width"] * rates * weights[owner]
+        exposure = ll._combined_exposure(xb, eq, intercept, interaction)
+        used = exposure * weights[owner]
         return segment_sum(used, segment, count)
 
     return jax.lax.cond(safe, factored, combined)
 
 
-def _weighted_score(weights, exposure, parts, design, data, operators):
+@jax.jit
+def _failure_score(eq, terms):
+    """Keep the endpoint band even for failures exactly on a cut."""
+    failures = eq["fail"].astype(eq["width"].dtype)
+    if "cell_bands" in eq:
+        return segment_sum(failures, eq["endpoint"], len(eq["cell_bands"]))
+    return _time_score(eq, terms, eq["endpoint"], failures)
+
+
+def _failure_scores(data, design):
+    """Compute fixed time effects once per search, shared by all subsets."""
+    equations = ll._equations(data)
+    start = len(equations) + 1
+    scores = []
+    for eq in equations:
+        stop = start + eq["terms"].size
+        scores.append(
+            None
+            if "log_time" in eq
+            else _failure_score(eq, design[start:stop])
+        )
+        start = stop
+    return tuple(scores)
+
+
+def _weighted_score(weights, exposure, parts, design, data, operators, events):
     """Evaluate the profile score after optimizing the cell probabilities."""
     if "spell_owner" in data:
         weights = weights[data["spell_owner"]]
@@ -159,30 +208,24 @@ def _weighted_score(weights, exposure, parts, design, data, operators):
         if "log_time" in eq:
             continue
 
-        # A failure on a cut can belong to a different band from the final
-        # positive exposure. Use the actual endpoint in the likelihood.
+        terms = design[start : start + eq["terms"].size]
         if "cell_bands" in eq:
             bands = eq["cell_bands"]
-            events = segment_sum(d, eq["endpoint"], len(bands))
             used = _cell_exposure(eq, parts[j], w, integral)
-            timing.append(
-                _time_score(eq, bands, eq.get("cell_covars"), events - used)
-            )
+            timing.append(_time_score(eq, terms, bands, events[j] - used))
         else:
-            covars = segment_covars = None
-            if eq["duration_terms"].size and design[start].shape[1] > 1:
-                covars = design[start][:, :-1]
-                segment_covars = covars[eq["owner"]]
-            events = _time_score(eq, eq["endpoint"], covars, d)
             used = parts[j][0] * w[eq["owner"]]
             timing.append(
-                events - _time_score(eq, eq["segment"], segment_covars, used)
+                events[j]
+                - _time_score(eq, terms, eq["segment"], used, eq["owner"])
             )
         start += eq["terms"].size
     return jnp.concatenate(baseline + timing)
 
 
-def _structural_functions(data, design, operators=None):
+def _structural_functions(data, design, operators=None, events=None):
+    if events is None:
+        events = _failure_scores(data, design)
     ends = np.cumsum([v.shape[1] for v in design[1:]])[:-1].tolist()
 
     def components(b, X, M):
@@ -197,8 +240,8 @@ def _structural_functions(data, design, operators=None):
     values = jax.jit(lambda b, X, M: components(b, X, M)[:2])
 
     @jax.jit
-    def weighted(w, H, parts, X, M):
-        return _weighted_score(w, H, parts, X, M, operators)
+    def weighted(w, H, parts, X, M, fixed):
+        return _weighted_score(w, H, parts, X, M, operators, fixed)
 
     def summary(b):
         event, H = values(b, design, data)
@@ -209,7 +252,7 @@ def _structural_functions(data, design, operators=None):
         event, total, H, parts = forward(b, design, data)
 
         def score_at_b(w):
-            return np.asarray(weighted(w, H, parts, design, data))
+            return np.asarray(weighted(w, H, parts, design, data, events))
 
         return float(event), np.asarray(total), score_at_b
 
@@ -220,9 +263,18 @@ def _structural_functions(data, design, operators=None):
 
 
 def _independent_hazards(
-    data, design, base, covariance, pooled_ll, options, operators=None
+    data,
+    design,
+    base,
+    covariance,
+    pooled_ll,
+    options,
+    operators=None,
+    events=None,
 ):
     """Build and compile each required subset once during this search."""
+    if events is None:
+        events = _failure_scores(data, design)
     equations = ll._equations(data)
     k = len(equations)
     widths = [v.shape[1] for v in design[1:]]
@@ -241,7 +293,10 @@ def _independent_hazards(
             if key in data:
                 M[key] = data[key]
         subset = None if operators is None else [operators[j] for j in which]
-        summary, gradient, linearize = _structural_functions(M, X, subset)
+        fixed = tuple(events[j] for j in which)
+        summary, gradient, linearize = _structural_functions(
+            M, X, subset, fixed
+        )
         start = base[indices]
         event, exposure = summary(start)
         constant_ll = pooled_ll - (event - exposure.sum())
@@ -293,8 +348,9 @@ def run():
         )
 
     operators = _search_operators(data, design)
+    events = _failure_scores(data, design)
     summary, gradient, linearize = _structural_functions(
-        data, design, operators
+        data, design, operators, events
     )
 
     failures = np.column_stack(
@@ -328,7 +384,7 @@ def run():
         None
         if R.size
         else _independent_hazards(
-            data, design, beta, V, event - H.sum(), options, operators
+            data, design, beta, V, event - H.sum(), options, operators, events
         )
     )
     model = search_engine.Profile(
@@ -352,11 +408,8 @@ def run():
 
     warm = None
     if local("seedb"):
-        seed = matrix("seedb")[0, : len(base)][active]
-        step = model.transform
-        seed = beta + step.dot(
-            np.linalg.lstsq(step, seed - beta, rcond=None)[0]
-        )
+        seed = matrix("seedb")[0, active]
+        seed = beta + model.project(seed - beta)
         warm = search_engine.Fit(
             np.nan,
             seed,

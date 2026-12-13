@@ -40,7 +40,7 @@ matrix tab = r(table)
 assert abs(tab[1, 3] - overlap) < 1e-10
 restore
 
-* Old local-preview estimates did not verify overlap identification.
+* Check saved estimates that lack the overlap identification flag.
 program define remove_check, eclass
         ereturn local shiftchecked ""
 end

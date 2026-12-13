@@ -8,7 +8,7 @@
 \title{Selecting the support of a timing-of-events model\\
 with \texttt{toehazselect}}
 \author{}
-\date{Technical companion, version 0.8.0\\12 December 2026}
+\date{Technical companion, version 0.8.1\\13 December 2026}
 
 \begin{document}
 \maketitle
@@ -21,8 +21,8 @@ types, allowing probabilities to reach zero. It compares fitted supports and
 calls \texttt{toehaz} to estimate the selected model and its covariance matrix.
 This article derives the search objective, gives the selection and convergence
 rules, and illustrates their interpretation with the Rotterdam welfare
-spells and a five-type simulation. A third example uses the selected
-model to compare two timings of an event.
+spells and a five-type simulation. Two examples use the selected
+model to compare event timings.
 \end{abstract}
 
 \section{Joint types and the observed likelihood}
@@ -37,12 +37,24 @@ exactly as in \texttt{toehaz}. The timing-of-events model follows Abbring
 and van den Berg \cite{abbring}. The distribution of latent rates is
 discrete in the tradition of Heckman and Singer \cite{heckman}.
 
+Let $D_{ijrh}(t)$ indicate the active lag band $h$ of trigger $r$ in
+hazard $j$. For a vector $z_{ijr}$ of observed modifiers,
+\texttt{shiftcov}$j$\texttt{()} gives this trigger a log-rate contribution
+\[
+  \sum_h (\delta_{jrh}+z_{ijr}'\eta_{jrh}) D_{ijrh}(t).
+\]
+A modifier changes the magnitude of the shift. The same indicator
+selects its intercept and slopes, including at a stop or tied failure.
+Without lag cuts the sum has one term. Specify baseline effects separately
+in \texttt{x}$j$\texttt{()}. All types share the modifier slopes, so
+adding a modifier leaves the set of possible types unchanged.
+
 With \texttt{entryactive}$j$\texttt{(indicator)}, a flagged spell starts
 with first event $j$ already active. Its source equation has
 $d^*_{ij}=\Theta^0_{ij}=0$ and contributes one for every type. Its
 downstream lag clock starts at zero in the pooled fit, each candidate
 likelihood and the final fit. An unflagged failure at zero contributes its
-endpoint density; an unflagged censoring at zero leaves the shift off.
+endpoint density. An unflagged censoring at zero leaves the shift off.
 The search conditions on the entry state. Selection into that state
 before observation is outside the likelihood.
 
@@ -119,11 +131,27 @@ can be computed holding those shares fixed. In particular,
 The derivative of the integrated hazard sums interval length times
 the reference rate times the log-rate design vector. For repeat spells
 the same posterior multiplier applies to all of a person's spells.
-JAX compiles the analytical score. At each trial $\beta$, the search
-reuses the hazard values when applying the weights implied by the fitted
-shares. Row scaling of $D_{im}$ keeps the probabilities numerically
-stable. Equation~\eqref{eq:kkt} checks the shares conditional on the fitted
-rates. The joint likelihood can have several local maxima.
+
+For example, write $W_{ij}=\sum_{m\in A} r_{im}e^{m_j\Delta_j}$. For
+one spell per subject, the profile score for a trigger slope is
+\[
+ \nabla_{\eta_{jrh}}\ell_A = \sum_i z_{ijr}
+ \left[d^*_{ij}D_{ijrh}(y^*_{ij}) -
+ W_{ij}\int_0^{y^*_{ij}}D_{ijrh}(t)\theta^0_{ij}(t)\,dt\right].
+\]
+Each failure enters its own endpoint band. A failure at a cut can
+belong to a different band from the last interval of positive exposure.
+With several spells, multiply the bracketed term for each spell by its
+own modifier vector, using the same $W_{ij}$ across spells.
+
+The failure term in this score stays fixed throughout the search. The
+selector computes it once, retaining failure counts for repeated
+combinations of bands and modifiers or the summed endpoint design
+otherwise. At each trial $\beta$, it recomputes exposure and reuses the
+result when applying the new posterior weights. JAX compiles the
+analytical score. Row scaling of $D_{im}$ stabilizes the probability
+calculation. Equation~\eqref{eq:kkt} checks the shares at given rates.
+The joint likelihood can have several local maxima.
 
 \section{From the pooled fit to the selected support}
 The pooled \texttt{toehaz} fit sets all gaps to zero. It supplies the common
@@ -134,22 +162,81 @@ throughout, including constraints linking different hazards. When there are
 no such restrictions, a hazard with a constant bit factors out and its
 pooled fit can be reused exactly.
 
-The option \texttt{shiftinteract}$j$\texttt{(}$p$ $q$\texttt{)} numbers two
-shifts in the order listed in \texttt{shift}$j$\texttt{()}. If
-$I_{ijp}(t)$ and $I_{ijq}(t)$ indicate their active windows, the extra
-term in $\log\theta^0_{ij}(t)$ is $\gamma_j I_{ijp}(t)I_{ijq}(t)$.
-The same regressor enters both the endpoint rate and accumulated exposure
-in equation~\eqref{eq:component}. Each main effect keeps its fitted stop
-and its own time since onset. The pooled fit checks exposure and failures
-in all four shift states and whether the overlap is collinear with other
-rate terms. Selecting additional latent types cannot identify a missing
-structural effect. If a restriction identifies the model, it applies in
-the pooled fit, every candidate and the final estimation. For example,
+\subsection*{Keeping the same observed effects throughout the search}
+Consider a receiving hazard with a modeled trigger and an external
+date. The following options assign score and plan to event 2, the
+first trigger, and price to the second trigger, a sale.
+\begingroup\small
+\begin{verbatim}
+shift3(@2 sale) shiftcuts3(3) ///
+        shiftcov3(1: c.score ib0.plan, 2: c.price)
+\end{verbatim}
+\endgroup
+Each trigger changes bands three time units after its own onset.
+For example, \texttt{[post3\_1\_2]score} is the change per score unit
+in the log-rate shift from event 2 in its second band. With a binary
+plan, \texttt{[post3\_1\_2]1.plan} compares that shift for plan 1 with
+the shift for plan 0 at the same score. Put any main effects in
+\texttt{x3()}. The pooled fit excludes spells missing a required
+modifier, even if the corresponding trigger never occurs. Stata
+expands factor variables and omits the reference category. Every
+candidate uses the same columns and sample. Each free slope counts
+once in the BIC for each band in which it is estimated.
+
+The option \mbox{\texttt{shiftinteract}$j$\texttt{($r$ $s$)}} adds
+one coefficient while both shifts are active. Write
+$A_{ijr}(t)=\sum_hD_{ijrh}(t)$. The extra log-rate term is
+$\gamma_j A_{ijr}(t)A_{ijs}(t)$. This coefficient is common to all
+bands and covariate values. Each shift retains its own onset, stop
+and elapsed-time clock. The pooled fit checks exposure and failures
+in the four shift states and tests for collinearity. For example,
 \texttt{constraint define 71 [postjoint2]\_cons = 0} together with
 \texttt{constraints(71)} sets the overlap in equation 2 to its additive
-value. A prediction in a state absent from the sample then relies on that
-restriction.
+value. A prediction in a state absent from the sample then relies on
+the restriction.
 
+\subsection*{Which restrictions identify the effects?}
+Define numbered restrictions on the structural equations before calling
+\texttt{toehazselect}. All must be valid in the pooled model. An
+undefined constraint, a misspelled slope or a reference to a frailty
+gap or logit stops the search, even if other restrictions are valid.
+Use \texttt{exclude()} to remove named types from consideration.
+Each independent structural restriction reduces the parameter count
+by one.
+
+Consider a plan with exposure but no failures in either of two
+post-event bands. Its two modifier coefficients can both tend to
+$-\infty$, improving the likelihood as the fitted rates fall. Equating
+these coefficients still lets them fall together. Now suppose that
+the plan also enters the baseline, with exposure but no failures
+before the trigger. Its baseline coefficient can fall while both
+modifiers rise by the same amount, keeping the post-event rates
+unchanged. Adding latent types cannot resolve either problem.
+
+The pooled fit checks the full rate design for hazards with modified
+shifts, including links through restrictions across bands and equations.
+A separating direction leaves every exposed rate unchanged or lower
+and the sum of endpoint log rates unchanged or higher, with at least
+one strict improvement. An exact linear dependence can instead leave
+the rates unchanged throughout. When a restriction rules out the
+problematic direction, the search retains that restriction in every fit.
+Sparse groups can still give imprecise estimates.
+
+\subsection*{Starting values under restrictions}
+Write the restrictions on retained coefficients as $C\beta=c$. Let
+$Q$ have orthonormal columns spanning the null space of $C$. Starting
+from a feasible $\beta_0$, the search applies a proposed adjustment
+$a$ as
+\[
+  \beta_{\rm start}=\beta_0+Q Q'a,
+  \qquad C\beta_{\rm start}=c.
+\]
+This projection keeps only changes allowed by the restrictions.
+The selector reuses the same basis when it adjusts intercepts for
+a different support or adapts a stored starting vector to the current
+restrictions. With unrestricted coefficients it uses $a$ directly.
+
+\subsection*{Which candidates are fitted?}
 \begin{enumerate}
 \item Starting with one type, fit the distinct two-cell candidates. Pairs
 with equivalent varying levels, orientation, and starts share a fit. The
@@ -162,10 +249,18 @@ occupied cells than it allowed.
 \item On the largest candidate, embed the best eligible fit and try
 \texttt{starts()} additional starts with separated rates (default three).
 Refit one-cell deletions from the best larger solutions found, working
-downward. A stored \texttt{warmstart()} supplies an additional candidate
-with compatible coefficient names and allowable cells. The forward and
-restart stages still run.
+downward.
 \end{enumerate}
+
+With \texttt{warmstart(name)}, the selector also refits the occupied
+cells of a stored, converged \texttt{toehazselect} fit. The duration
+variables and the entire ordered list of structural equation and
+coefficient names must match, including factor levels and omitted
+terms. For instance, dropping a final trigger band makes a stored fit
+incompatible even if the remaining names match. The gap and logit
+equations depend on the support and are checked separately from the
+structural names. The stored cells must satisfy \texttt{maxpoints()}
+and \texttt{exclude()}. The regular search still runs.
 
 Let $\ell^\star$ be the highest converged log likelihood found and let
 $\ell_k$ be the highest found with exactly $k$ occupied cells. The default,
@@ -247,8 +342,8 @@ do toehaz_example.do "" select
 A local copy of the archive CSV can replace the empty first argument.
 The do-file first reproduces the specified two-type model. It then
 runs the following search with the same covariates, bonus windows, duration
-bands, and Ox calendar boundaries (the local macro \texttt{design}
-is defined in the do-file):
+bands and Ox calendar boundaries. The do-file defines the local macro
+\texttt{design}.
 \begin{verbatim}
 toehazselect exit_days sanction_days, `design' ///
         exclude(p00 p11) criterion(bic) starts(2) nolog
@@ -289,7 +384,7 @@ at $L=0$. They can contribute to forecasts of a different target.
 Each arm integrates other relevant future events under its own fitted
 transition rates. The analytical derivative of each standardized risk
 includes changes in both the conditional forecasts and the weights based
-on the observed history. With $g_a=\partial R_a/\partial\theta$ a row gradient
+on the observed history. With $g_a=\partial R_a/\partial\vartheta$ a row gradient
 in all fitted parameters, the variance of $R_{\rm now}-R_{\rm defer}$ is
 $(g_{\rm now}-g_{\rm defer})\widehat V(g_{\rm now}-g_{\rm defer})'$.
 The pointwise intervals use the final fit's covariance, including
@@ -298,6 +393,47 @@ standardization population, the selected cells and fixed gaps. Causal
 interpretation requires assumptions that justify applying the fitted
 intensities and latent distribution under both interventions.
 
+\subsection*{Changing the response to a reminder}
+The first line creates simulated account data, replacing the data in
+memory. The effect of a reminder on payment depends on score and plan.
+The simulation uses different score slopes before and after the third
+day following a reminder. Here we constrain those two slopes to be
+equal. The plan effect and the shift intercept can still change after
+three days.
+\begingroup\small
+\begin{verbatim}
+do toehaz_shiftcov_example.do
+constraint define 72 [post1_1_1]score = [post1_1_2]score
+toehazselect paid reminder, failures(dp dr) id(account) ///
+        x1(c.score i.plan) shift1(@2) shift2(none) ///
+        shiftcuts1(3) shiftcov1(1: c.score ib0.plan) ///
+        constraints(72) criterion(bic) vce(cluster branch)
+
+toehazmargins, outcome(1) intervene(2) horizons(2 7) ///
+        at(score=(-1 1)) over(plan) per(1000)
+constraint drop 72
+\end{verbatim}
+\endgroup
+The selector uses the observed reminder histories. BIC selects one type
+with nine free structural coefficients. The common score slope in the
+two reminder bands is $-0.088$. The forecast sets score to each of the
+two values within each observed plan. Sending a reminder at signup
+activates its first-band intercept and slopes immediately. On day three
+the second band takes over. Deferring the reminder keeps both bands
+off through the horizon. Both arms retain the same baseline effects.
+The joint covariance includes the uncertainty in the free modifier
+coefficients and their covariance with the other estimated parameters.
+
+For priority accounts with score 1 the selected model predicts 724.44
+payments per 1,000 accounts within seven days under an immediate reminder
+and 533.34 with deferral. The paired difference is 191.10, with a
+branch-clustered standard error of 20.23. The unrestricted pooled example
+in the \texttt{toehaz} companion gives a difference of 167.42. Both fits
+use one type. The change here comes from imposing the same score slope
+in both lag bands.
+
+\clearpage
+\subsection*{Invitations and cancellations}
 For a runnable illustration, use the customer data created by the packaged
 do-file. Times are in months. Dispatch (1) ends eligibility for invitation
 (3), while cancellation (2) remains possible. The durations already end
@@ -335,6 +471,7 @@ invitation and 18.51 under deferral. The paired difference is 10.65 per
 dispatch counts in all three forecasts. These calls also apply after a fit
 with additive shifts.
 
+\clearpage
 \section{A reproducible five-type example}
 \texttt{toehazselect\_example.do} simulates 1,000 accounts of
 five equally frequent types across 31 organizations. A zero bit gives

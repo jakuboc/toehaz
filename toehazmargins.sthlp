@@ -1,5 +1,5 @@
 {smcl}
-{* version 0.8.0, 12dec2026}{...}
+{* version 0.8.1, 13dec2026}{...}
 {title:Predictions and standardized comparisons after toehaz and toehazselect}
 
 {pstd}
@@ -34,8 +34,8 @@ For fits made with version 0.7.0 or later, use {cmd:predict} directly. A fit sav
 with public {cmd:toehaz} 0.6.1 retains its earlier prediction dispatch.
 Use {cmd:toehaz_p double newvar, ...} for those estimates. Refitting with
 version 0.7.0 or later also saves the information needed to check new
-covariate profiles. For models with {cmd:shiftinteract#()} saved by the
-earlier local preview, refit to verify identification of the overlap effect.
+covariate profiles. Refit saved {cmd:shiftinteract#()} models that
+predate the overlap checks before prediction.
 
 {title:Predictions with repeat spells}
 
@@ -101,8 +101,11 @@ event-free time.
 {phang}
 {cmd:hazard} reports the instantaneous cause-specific rate for the outcome
 at the horizon, conditional on being free of the target and competing
-endpoints. A cut at the horizon uses the rate on its right. Within a subject
-the rate averages over frailty types and future paths still at risk.
+endpoints. At an exact duration, calendar or shift cut, the rate uses the
+entering band, including any {cmd:shiftcov}{it:j}{cmd:()} slopes. A scheduled
+shift is active at its start and off at its stop. Cumulative risks through
+a cut include only the exposure up to that instant. Within a subject the
+rate averages over frailty types and future paths still at risk.
 For a standardized population it equals the sum of outcome densities divided
 by the sum of event-free probabilities across subjects. Each subject thus
 contributes in proportion to their probability of still being at risk.
@@ -174,8 +177,8 @@ fitted intensities, and each eligible intermediate event may occur once.
 {pstd}
 With constant effects of a future event, the command propagates the
 probabilities of all reachable event histories through the piecewise-constant
-hazard intervals using matrix exponentials. This also applies to risk
-horizons too short for any pending event to reach its next lag band.
+hazard intervals using matrix exponentials. This also applies to horizons
+too short for any pending event to reach its next lag band.
 In an {cmd:intervene()} arm, the chosen event is forced or suppressed.
 If one stochastic intermediate event remains and the target is the only
 absorbing endpoint, the command can integrate directly over the intermediate
@@ -323,9 +326,31 @@ For multiple covariates use, for example, {cmd:at(age0=(45 55) plan=(0 1))}.
 This produces four covariate profiles, with the last variable varying fastest.
 Predictions average over the remaining covariates in the population. The
 command updates the history likelihood and future hazards at each profile,
-including factor terms and duration interactions. {cmd:at()} describes baseline
-covariate profiles for the specified histories. Changing the date of an
-endogenous event would require a separately defined intervention.
+including factor terms, duration interactions and {cmd:shiftcov}{it:j}{cmd:()}
+modifiers. {cmd:at()} holds the specified histories fixed. Variables that
+supply event times, failures or tie ranks cannot be changed. A covariate
+named {cmd:other} can be changed when {cmd:shift1(other)} uses the keyword
+for a modeled event. Use {cmd:intervene()} to change modeled event timing.
+
+{pstd}
+For example, after {cmd:shift1(@2) shiftcuts1(3)}
+{cmd:shiftcov1(1: c.score ib0.plan)}, the command
+{cmd:toehazmargins, outcome(1) intervene(2) horizons(2 7) at(score=(-1 1)) over(plan) per(1000)}
+compares forcing event 2 now with deferring it. In the force arm, each
+profile's first band applies for three time units and its second band
+thereafter, subject to fitted stops. In the defer arm neither applies.
+An independent main effect in {cmd:x1()} enters both arms. With natural
+event timing, each possible onset starts the corresponding clock. The
+same rule applies to other modeled triggers along each projected path.
+Observed future failures never set their onset in these forecasts.
+
+{pstd}
+All statistics use the full fitted band equations. The derivatives
+include modifier slopes, their contributions to history and future rates,
+and their covariance with other estimates. A modifier used only by
+{cmd:shiftcov}{it:j}{cmd:()} can be varied in {cmd:at()} and is checked
+against the fitted design even after saving and restoring estimates.
+Run {cmd:toehaz_shiftcov_example.do} for an example on simulated accounts.
 
 {pstd}
 Both commands check factor levels against the estimation sample and check

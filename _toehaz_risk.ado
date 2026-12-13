@@ -1,4 +1,4 @@
-*! version 0.8.0 12dec2026
+*! version 0.8.1 13dec2026
 program define _toehaz_risk, rclass
         version 16.1
         syntax [if] [in], OUTcome(integer) HOrizons(numlist >=0 sort) ///
@@ -64,12 +64,17 @@ program define _toehaz_risk, rclass
         local frailty `e(frailty)'
         local cells `e(cells)'
         local k = e(hazards)
-        local protected `times' `failures' `origin' `landmark' `e(ties)'
-        local protected `protected' `subject' `e(id)'
+        local protected `times' `failures' `origin' `landmark' `subject' `e(id)'
+
+        * A keyword may also be the name of a baseline covariate.
+        if !inlist("`ties'", "first", "second") {
+                local protected `protected' `ties'
+        }
+
         forvalues j = 1/`k' {
                 if "`e(shiftinteract`j')'" != "" & ///
                         "`e(shiftchecked)'" != "yes" {
-                        display as error "Refit this preview model to " ///
+                        display as error "Refit this model to " ///
                                 "check support for its shift interaction."
                         exit 498
                 }
@@ -83,7 +88,13 @@ program define _toehaz_risk, rclass
                         confirm numeric variable `entryactive`j'', exact
                         local protected `protected' `entryactive`j''
                 }
-                local protected `protected' `shift`j'' `shiftstops`j''
+                foreach trigger of local shift`j' {
+                        if !inlist("`trigger'", "other", "none") & ///
+                                substr("`trigger'", 1, 1) != "@" {
+                                local protected `protected' `trigger'
+                        }
+                }
+                local protected `protected' `shiftstops`j''
                 local first`j' = e(calfirst`j')
                 local end`j' = e(calend`j')
         }
@@ -184,7 +195,8 @@ program define _toehaz_histterm, rclass
         foreach v of local atvar {
                 local ++i
                 local copy : word `i' of `originals'
-                local pattern (?<![a-zA-Z0-9_])`v'(?![a-zA-Z0-9_])
+                * Match variable names, leaving FV prefixes such as c. intact.
+                local pattern (?<![a-zA-Z0-9_])`v'(?=#|$)
                 local term = ustrregexra("`term'", "`pattern'", "`copy'")
         }
         return local term "`term'"

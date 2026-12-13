@@ -1,4 +1,4 @@
-*! version 0.8.0 12dec2026
+*! version 0.8.1 13dec2026
 program define toehaz_p
         version 16.1
         syntax newvarname [if] [in], [OUTcome(integer 1) ///

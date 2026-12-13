@@ -9,12 +9,14 @@ import numpy as np
 from jax.ops import segment_sum
 from jax.scipy.special import logsumexp
 
+from toehaz_ll import _slope_groups
+
 
 class Layout(NamedTuple):
     """Indices in the compact coefficient vector passed by mlad."""
 
     terms: tuple
-    durations: tuple
+    slope_groups: tuple
     gaps: tuple
     logits: tuple
     independent: bool
@@ -22,7 +24,7 @@ class Layout(NamedTuple):
 
 class Hazard(NamedTuple):
     baseline: object
-    slopes: object
+    slopes: tuple
     endpoint: object
     segment: object
     spell: object
@@ -30,22 +32,23 @@ class Hazard(NamedTuple):
     failure: object
 
 
-def _layout(beta, equations, restricted):
+def _layout(beta, X, equations, restricted):
     k = len(equations)
     end = np.cumsum([0] + [b.size for b in beta])
-    terms, durations = [], []
+    terms, slope_groups = [], []
     start = k
     for j, eq in enumerate(equations):
         stop = start + eq["terms"].size
         columns = np.r_[end[j] : end[j + 1], end[start] : end[stop]]
         terms.append(tuple(columns.tolist()))
-        durations.append(eq["duration_terms"].size if "segment" in eq else 0)
+        groups = _slope_groups(eq, X[start + 1 : stop + 1])
+        slope_groups.append(tuple((a, b) for _, a, b in groups))
         start = stop
     tail = tuple(range(end[start], end[-1]))
     gaps, logits = tail[:k], tail[k:]
     return Layout(
         tuple(terms),
-        tuple(durations),
+        tuple(slope_groups),
         gaps,
         logits,
         not restricted and len(logits) == k,
@@ -105,7 +108,7 @@ def _hazard_batches(eq, baseline, slopes, order, offsets, sizes):
         pieces = slice(rows[i], rows[i + 1])
         yield Hazard(
             _pad(baseline[spells], size),
-            _pad(slopes[spells], size),
+            tuple(_pad(z[spells], size) for z in slopes),
             _pad(endpoint[spells], size),
             _pad(segment[pieces], capacity[i]),
             _pad(spell[pieces] - offsets[i], capacity[i], size - 1),
@@ -114,37 +117,48 @@ def _hazard_batches(eq, baseline, slopes, order, offsets, sizes):
         )
 
 
-def _time_design(hazard, duration, width, endpoint):
+def _time_design(hazard, groups, width, endpoint):
     """Expand the fitted cut and trigger bands for one batch."""
     bands = hazard.endpoint if endpoint else hazard.segment
     if bands.shape[1] == 0:
         return jnp.zeros((len(bands), 0))
     n = len(bands)
-    slopes = hazard.slopes
-    nterms = width - duration * slopes.shape[1]
+    nterms = width - sum(
+        (stop - start) * z.shape[1]
+        for (start, stop), z in zip(groups, hazard.slopes)
+    )
     # Band zero is the reference for every group. Discard its column.
     time = jnp.zeros((n, nterms + 1))
     time = time.at[jnp.arange(n)[:, None], bands].set(1.0)[:, 1:]
-    if slopes.shape[1]:
-        covars = slopes if endpoint else slopes[hazard.spell]
+    if not groups:
+        return time
+
+    # Interleave active slopes and intercepts in Stata's compact order.
+    # Leave all other blocks, including the joint shift, as indicators.
+    blocks = []
+    last = 0
+    for (start, stop), z in zip(groups, hazard.slopes):
+        if last < start:
+            blocks.append(time[:, last:start])
+        covars = z if endpoint else z[hazard.spell]
         values = jnp.column_stack((covars, jnp.ones(n)))
-        interactions = time[:, :duration, None] * values[:, None, :]
-        return jnp.column_stack(
-            (
-                interactions.reshape(n, duration * values.shape[1]),
-                time[:, duration:],
-            )
+        interactions = time[:, start:stop, None] * values[:, None, :]
+        blocks.append(
+            interactions.reshape(n, (stop - start) * values.shape[1])
         )
-    return time
+        last = stop
+    if last < nterms:
+        blocks.append(time[:, last:])
+    return jnp.column_stack(blocks)
 
 
-def _integrals(hazard, owner, n, duration, beta, gap):
+def _integrals(hazard, owner, n, groups, beta, gap):
     """Sum exposures by spell before multiplying by fixed covariates."""
     x = hazard.baseline
     width = x.shape[1]
     slope = beta[width:]
-    time = _time_design(hazard, duration, len(slope), False)
-    end = _time_design(hazard, duration, len(slope), True)
+    time = _time_design(hazard, groups, len(slope), False)
+    end = _time_design(hazard, groups, len(slope), True)
     ids = hazard.spell
     baseline = x @ beta[:width]
     log_rate = hazard.log_width + baseline[ids] + time @ slope
@@ -289,12 +303,12 @@ def _evaluate(beta, weights, owner, hazards, bits, layout, todo):
             h,
             owner,
             n,
-            duration,
+            groups,
             beta[idx],
             gaps[j] if len(gaps) else None,
         )
-        for j, (h, idx, duration) in enumerate(
-            zip(hazards, terms, layout.durations)
+        for j, (h, idx, groups) in enumerate(
+            zip(hazards, terms, layout.slope_groups)
         )
     ]
     exposure = jnp.stack([v[0] for v in values], axis=1)
@@ -378,7 +392,7 @@ class Evaluator:
         self.last_point = None
         self.last_value = None
         self.arguments = X, wt, data
-        self.layout = _layout(beta, equations, "supportbits" in data)
+        self.layout = _layout(beta, X, equations, "supportbits" in data)
         self.nrows = len(wt)
         if "first_spell" in data:
             first = np.asarray(data["first_spell"])
@@ -404,13 +418,21 @@ class Evaluator:
         batch_size = min(n, 4096)
         bounds = np.r_[np.arange(0, n, batch_size), n]
         offsets = np.searchsorted(person, bounds)
-        sizes = _capacities(offsets)
+        # Without a subject map the spell and weight arrays must be equally
+        # padded, including a short final batch. With a map only the subject
+        # dimension is fixed, so the spell capacity can vary across batches.
+        sizes = (
+            _capacities(offsets)
+            if "first_spell" in data
+            else np.full(len(offsets) - 1, batch_size)
+        )
         parts = []
         start = k + 1
         for j, eq in enumerate(equations):
-            slopes = np.empty((self.nrows, 0))
-            if self.layout.durations[j]:
-                slopes = np.asarray(X[start])[:, :-1]
+            slopes = tuple(
+                np.asarray(X[start + offset])[:, :-1]
+                for offset, _ in self.layout.slope_groups[j]
+            )
             parts.append(
                 _hazard_batches(eq, X[j + 1], slopes, order, offsets, sizes)
             )

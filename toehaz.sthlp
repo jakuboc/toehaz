@@ -1,5 +1,5 @@
 {smcl}
-{* version 0.8.0, 12dec2026}{...}
+{* version 0.8.1, 13dec2026}{...}
 {title:toehaz}
 
 {pstd}
@@ -19,6 +19,7 @@ a log likelihood, analytical gradient and observed Hessian compiled by JAX.
 {cmd:durint}{it:j}{cmd:(}{it:fvvarlist}{cmd:)}
 {cmd:shift}{it:j}{cmd:(}{it:triggers}{cmd:)}
 {cmd:shiftcuts}{it:j}{cmd:(}{it:numlist}{cmd:)}
+{cmd:shiftcov}{it:j}{cmd:(}{it:k}{cmd::} {it:fvvarlist} [{cmd:,} {it:l}{cmd::} {it:fvvarlist} ...]{cmd:)}
 {cmd:shiftstops}{it:j}{cmd:(}{it:stops}{cmd:)}
 {cmd:shiftinteract}{it:j}{cmd:(}{it:p q}{cmd:)} {cmd:closed}{it:j}
 {cmd:origin(}{it:datevar}{cmd:)} {cmd:calendar(}{it:unit}{cmd:)}
@@ -183,8 +184,44 @@ ratios in hazard 1. For each trigger they apply over [0,7), [7,30),
 and [30,infinity) after it occurs. Before that trigger the multiplier is
 one. Overlapping triggers multiply. Without cutpoints, one constant shift
 is estimated per trigger. {cmd:[post1_2_3]_cons} is the third band for the
-second listed trigger in hazard 1. Exponentiate a single coefficient for
-the hazard ratio relative to that trigger's pre-event period.
+second listed trigger in hazard 1. With no modifiers or overlapping
+interaction, exponentiating this coefficient gives its hazard ratio.
+
+{phang}
+{cmd:shiftcov}{it:j}{cmd:()} allows an active shift in hazard {it:j}
+to depend on observed covariates. Number triggers from 1 in the order
+in {cmd:shift}{it:j}{cmd:()}. Give one list per modified trigger and
+separate lists with commas. For example, with {cmd:shift3(@2 offer)},
+{cmd:shiftcov3(1: c.score i.plan, 2: c.age)} uses score and plan for
+event 2 and age for the external offer. A single list such as
+{cmd:shiftcov3(1: c.score ib0.plan)} leaves other shifts unchanged.
+Use {cmd:x3()} separately for any main effects.
+
+{phang}
+Every trigger band has its own intercept and one slope per retained
+factor-variable column. Without {cmd:shiftcuts3()}, there is one band.
+With {cmd:shiftcuts3(3)}, the first band's log hazard ratio for plan 1
+at score 2 is {cmd:[post3_1_1]_cons + 2*[post3_1_1]score + [post3_1_1]1.plan}
+when the other shift is inactive. At elapsed time 3, use the coefficients
+in {cmd:post3_1_2} instead. The onset, stops, tie order, and elapsed-time
+clock are shared by the intercept and all slopes. A separate
+{cmd:shiftinteract3(1 2)} still adds one common coefficient during overlap.
+To impose equal score slopes across these bands, use
+{cmd:constraint define 71 [post3_1_1]score = [post3_1_2]score}
+and {cmd:constraints(71)}.
+
+{phang}
+Stata expands numeric factor-variable lists and omits reference terms.
+Missing modifier values exclude the spell from estimation, including when
+its trigger never fires. A modified trigger must retain at least one slope.
+The fit checks for collinearity and separation across the baseline and
+modified bands. For example, if plan 1 has exposure but no failures in a
+band, its slope may decrease without bound. The check accounts for
+{cmd:constraints()} linking hazards. Equating two slopes still permits
+both to decrease if the second slope has no exposure. Consider combining
+categories or bands, or imposing a restriction supported by the model.
+The same checks apply in {help toehazselect}. See
+{cmd:toehaz_shiftcov_example.do} for a complete fit and forecast.
 
 {phang}
 {cmd:shiftinteract}{it:j}{cmd:(}{it:p q}{cmd:)} adds one constant to hazard
@@ -201,8 +238,8 @@ a combination of other fitted rate terms. An unidentified free interaction
 requires more independent variation or an identifying constraint. For example,
 {cmd:constraint define 71 [postjoint1]_cons = 0} with {cmd:constraints(71)}
 fixes the first equation's interaction at its additive value. A forecast
-in an unobserved state then depends on that restriction. Refit interaction
-models saved by the earlier local preview before using postestimation.
+in an unobserved state then depends on that restriction. Refit saved
+{cmd:shiftinteract#()} models that predate the overlap checks before prediction.
 The same option applies to {help toehazselect} and to every frailty choice.
 
 {phang}
@@ -319,6 +356,9 @@ Stata initial-value matrix to {cmd:mlad} and uses one start. Use
 passes Stata linear constraints to the generated equations. For example,
 {cmd:constraint define 1 [u]_cons = -30} fixes the second multiplier in
 hazard 1 at exp(-30) when followed by {cmd:constraints(1)}.
+Define every requested constraint number before fitting. The command checks
+the entire list against the expanded coefficient names. An invalid restriction
+stops estimation even if the remaining restrictions are valid.
 
 {pstd}
 {cmd:startmethod(em)} fits the no-frailty model on the joint estimation
@@ -425,7 +465,11 @@ used by each hazard.
 {cmd:e(events1)}, {cmd:e(events2)}, {cmd:e(shortened1)}, and
 {cmd:e(shortened2)} describe effective follow-up. Every numbered result extends through hazard K.
 {cmd:e(durint1)}, {cmd:e(durint2)}, {cmd:e(shiftstops1)}, and
-{cmd:e(shiftstops2)} record the corresponding options. Clustered fits
+{cmd:e(shiftstops2)} record the corresponding options.
+{cmd:e(shiftcov3)} records the modifier specification for hazard 3 and
+{cmd:e(shiftcov3_1)} its parsed variable list for trigger 1, and similarly
+for other hazards and positions. The expanded coefficient names are in
+{cmd:e(b)}. Clustered fits
 return {cmd:e(clustvar)}, {cmd:e(N_clust)}, and the model-based covariance
 in {cmd:e(V_modelbased)}.
 {cmd:e(entryactive}{it:j}{cmd:)} records the entry-state indicator for equation {it:j}.
