@@ -8,7 +8,7 @@
 \title{Selecting the support of a timing-of-events model\\
 with \texttt{toehazselect}}
 \author{}
-\date{Technical companion, version 0.8.1\\13 December 2026}
+\date{Technical companion, version 0.8.2\\14 December 2026}
 
 \begin{document}
 \maketitle
@@ -470,6 +470,14 @@ invitation and 18.51 under deferral. The paired difference is 10.65 per
 100 (95\% cluster-based interval 8.49 to 12.81). Cancellation after
 dispatch counts in all three forecasts. These calls also apply after a fit
 with additive shifts.
+
+Add \texttt{decompose(1)} to the intervention call to split each total
+by the timing of dispatch. The difference of 10.65 per 100 comprises
+1.95 extra cancellations before dispatch and 8.70 after dispatch.
+Both parts use all 1,588 eligible accounts as the denominator. The command
+integrates over possible dispatch dates under each invitation policy,
+using the selected support and the same pre-intervention weights.
+The joint covariance includes the dependence between the two parts.
 
 \clearpage
 \section{A reproducible five-type example}

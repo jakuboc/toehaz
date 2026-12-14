@@ -8,13 +8,13 @@
 - **Discrete unobserved heterogeneity.** James Heckman and Burton Singer (1984), “A Method for Minimizing the Impact of Distributional Assumptions in Econometric Models for Duration Data,” *Econometrica* 52(2), 271–320. `toehaz` uses two support values per hazard and estimates the mixing probabilities. [DOI](https://doi.org/10.2307/1911491)
 - **Rotterdam replication.** Bas van der Klaauw and Jan C. van Ours (2013), “Carrot and Stick: How Re-Employment Bonuses and Benefit Sanctions Affect Exit Rates from Welfare,” *Journal of Applied Econometrics* 28(2), 275–296. [DOI](https://doi.org/10.1002/jae.1265)
 
-The technical companion derives the likelihood, works through a subject’s exposure intervals, and documents the Stata options, starting values, constraints, and inference. [Read the PDF](docs/toehaz-companion.pdf) · [LaTeX source](docs/toehaz-companion.tex)
+The technical companion derives the likelihood, works through a subject’s exposure intervals, and explains estimation, intervention forecasts and inference. [Read the PDF](docs/toehaz-companion.pdf) · [LaTeX source](docs/toehaz-companion.tex)
 
 The package also includes **`toehazselect`**. It searches for the occupied cells of a joint frailty distribution and passes the selected cells to `toehaz` for estimation. [Five-type example](#selecting-the-frailty-distribution) · [Selector companion (PDF)](docs/toehazselect-companion.pdf) · [LaTeX source](docs/toehazselect-companion.tex)
 
 Use `predict` for individual spells and `toehazmargins` for standardized risks, contrasts, and standard errors. Both commands integrate over the fitted frailty distribution. [Rotterdam prediction example](#predicting-first-sanctions-in-rotterdam)
 
-**New in 0.8.1.** With `shiftcov#()`, the change in a hazard after an event can depend on continuous or categorical covariates. Each elapsed-time band can have its own coefficients. [See how a reminder changes payment rates across service plans](#when-the-effect-of-an-event-varies-across-people).
+**New in 0.8.2.** `toehazmargins, intervene()` now calculates risks faster when only the target and competing endpoints remain, or when one intermediate event can occur before the target and there are no competing endpoints. Existing calls and saved fits work unchanged. Add `decompose()` to [report risks before and after an intermediate event](#event-timing-and-overlapping-shifts) in one call.
 
 ## Install
 
@@ -27,9 +27,9 @@ which mlad_ll
 which toehaz
 ```
 
-Check that `which` reports `mlad` 1.3.4 or later and `toehaz` 0.8.1 or later. If `mlad` 1.3.4 is already installed, you only need to update `toehaz`.
+Check that `which` reports `mlad` 1.3.4 or later and `toehaz` 0.8.2 or later. If `mlad` 1.3.4 is already installed, you only need to update `toehaz`.
 
-For offline installation, extract the [mlad 1.3.4 ZIP](https://github.com/jakuboc/mlad/archive/refs/tags/v1.3.4.zip) and the [toehaz 0.8.1 ZIP](https://github.com/jakuboc/toehaz/archive/refs/tags/v0.8.1.zip). In each `net install` command, replace the URL with the local directory containing the corresponding `.pkg` file.
+For offline installation, extract the [mlad 1.3.4 ZIP](https://github.com/jakuboc/mlad/archive/refs/tags/v1.3.4.zip) and the [toehaz 0.8.2 ZIP](https://github.com/jakuboc/toehaz/archive/refs/tags/v0.8.2.zip). In each `net install` command, replace the URL with the local directory containing the corresponding `.pkg` file.
 
 ## Rotterdam welfare spells
 
@@ -83,13 +83,17 @@ invitations among accounts still eligible at the landmark.
 
 `shiftinteract2(1 2)` adds one log-rate coefficient while the first and second shifts listed for equation 2 are both active. Each shift retains its own clock. Independently, `toehazmargins, intervene(3)` compares forcing event 3 at the landmark with suppressing it through the horizon. Both arms use the pre-intervention frailty posterior. Other modeled events follow their arm-specific hazards.
 
-The customer example models dispatch (1), cancellation (2) and invitation (3). Dispatch ends invitation eligibility. The following call estimates cancellations within three and eight months per 100 eligible accounts under each invitation policy, and the difference between the two.
+The customer example models dispatch (1), cancellation (2) and invitation (3). Dispatch ends invitation eligibility. An account can still cancel after dispatch. The example compares an invitation at month two with deferral for another three or eight months. Save any open dataset before running the example, which replaces the data in memory.
 
 ```stata
 do toehaz_intervention_example.do
 toehazmargins, outcome(2) intervene(3) closeon(3=1) landmark(2) ///
-        horizons(3 8) per(100)
+        horizons(3 8) per(100) decompose(1)
 ```
+
+For the next eight months, the model predicts **12.410 more cancellations per 100 eligible accounts** with an immediate invitation. The difference is 3.359 before dispatch and 9.051 after dispatch. Both parts use the same starting accounts. The forecast averages over possible dispatch dates under each policy, so a change in dispatch timing alone can change the split.
+
+At each horizon `decompose(1)` reports the total, the part before dispatch and the part after dispatch. Each has three rows for immediate invitation, deferral and their difference. `r(J)` contains the gradients and `r(V)` gives the joint covariance across all rows. Omit `decompose(1)` for totals alone. Use `competing(1)` instead for cancellation before dispatch alone.
 
 For a natural-course prediction, use the same closure rule and let invitations arrive under their fitted hazard. An invitation can occur before dispatch, and cancellation can occur on either side of dispatch.
 

@@ -1,5 +1,5 @@
 {smcl}
-{* version 0.8.1, 13dec2026}{...}
+{* version 0.8.2, 14dec2026}{...}
 {title:toehazselect}
 
 {pstd}
@@ -13,7 +13,11 @@ on the selected support and any gaps fixed at the floor.
 
 {pstd}
 After selection, {cmd:predict} and {help toehazmargins} use the final fit.
-Their standard errors condition on the selected support.
+For paired forecasts, {cmd:toehazmargins, intervene()} uses the selected
+types and the same pre-intervention weights in both arms. With one
+intermediate event and no competing endpoint, add {cmd:decompose()} to
+report the total risk and its parts before and after the event. The joint
+covariance and standard errors condition on the selected support.
 
 {title:Syntax}
 

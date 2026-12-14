@@ -1,5 +1,5 @@
 {smcl}
-{* version 0.8.1, 13dec2026}{...}
+{* version 0.8.2, 14dec2026}{...}
 {title:toehaz}
 
 {pstd}
@@ -423,7 +423,11 @@ shares, the covariance, and the available failures and exposure in each band.
 Use {cmd:predict} for spell-level
 predictions and {help toehazmargins} for standardized risks, contrasts,
 and standard errors. Both commands use the fitted frailty distribution
-and the available history through the landmark.
+and the available history through the landmark. For a paired comparison,
+{cmd:toehazmargins, intervene()} uses the history immediately before
+the landmark in both arms. With one intermediate event and no competing
+endpoint, {cmd:decompose()} also reports how much of each risk occurs
+before and after that event.
 
 {pstd}
 Use {help toehazselect} to search over joint frailty

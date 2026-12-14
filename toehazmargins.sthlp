@@ -1,5 +1,5 @@
 {smcl}
-{* version 0.8.1, 13dec2026}{...}
+{* version 0.8.2, 14dec2026}{...}
 {title:Predictions and standardized comparisons after toehaz and toehazselect}
 
 {pstd}
@@ -14,7 +14,7 @@
 {pstd}
 {cmd:toehazmargins} {ifin}{cmd:,} [{cmd:horizons(}{it:numlist}{cmd:)}
 {it:prediction options} {cmd:at(}{it:var1 = (numlist) var2 = (numlist) ...}{cmd:)}
-{cmd:intervene(}{it:j}{cmd:)}
+{cmd:intervene(}{it:j}{cmd:)} {cmd:decompose(}{it:k}{cmd:)}
 {cmd:over(}{it:numeric group variable}{cmd:)}
 {cmd:contrast(difference}|{cmd:ratio)} {cmd:level(}{it:#}{cmd:)}
 {cmd:plot} {cmd:saving(}{it:filename}[{cmd:, replace}]{cmd:)}]
@@ -175,17 +175,19 @@ posterior. Conditional on the frailty type, future transitions follow the
 fitted intensities, and each eligible intermediate event may occur once.
 
 {pstd}
-With constant effects of a future event, the command propagates the
-probabilities of all reachable event histories through the piecewise-constant
-hazard intervals using matrix exponentials. This also applies to horizons
-too short for any pending event to reach its next lag band.
 In an {cmd:intervene()} arm, the chosen event is forced or suppressed.
-If one stochastic intermediate event remains and the target is the only
-absorbing endpoint, the command can integrate directly over the intermediate
-event time. It splits that time at fixed rate changes and where a moving lag
-cut meets a fixed boundary or the horizon. Each piece and its derivatives
-are evaluated analytically. More complex paths with reachable lag bands
-use adaptive quadrature. Each trigger keeps its own clock in all cases.
+When only the target and any competing endpoints remain, the command
+accumulates the target probability over intervals of constant rates.
+Within each interval it multiplies survival to the start by the chance
+of any endpoint in the interval and the target's share of the total rate.
+With one pending intermediate event and no competing endpoint, the command
+can integrate directly over the intermediate event time, even at horizons
+before the first lag cut. It splits that time at fixed rate changes and
+where a moving lag cut meets a fixed boundary or the horizon.
+Both calculations include analytical derivatives. For more complex paths,
+the general solver uses matrix exponentials when future transitions have
+constant effects and adaptive quadrature when their lag bands can change.
+Each trigger keeps its own clock.
 
 {pstd}
 Long forecasts report completed eligible spells for the current group and
@@ -278,12 +280,14 @@ require a different model. Use {cmd:intervene()} for cumulative risk. Omit
 {cmd:track()}, {cmd:component()}, and {cmd:contrast()}.
 
 {pstd}
-At each group, profile and horizon, rows of {cmd:r(table)} report
+For each group, profile and horizon, the first three rows of {cmd:r(table)}
+report
 {cmd:force_now}, {cmd:defer}, and {cmd:difference} (force minus defer).
 {cmd:r(index)} and {cmd:r(components)} identify the rows. {cmd:r(J)} and
 {cmd:r(V)} cover all rows jointly. The difference uses the difference of the
 two gradients and the fitted {cmd:e(V)}, including clustered covariance.
-{cmd:per()} multiplies all three estimates and their SEs. Limits are
+{cmd:per()} scales all estimates and their SEs, including the additional
+rows requested with {cmd:decompose()}. Limits are
 pointwise normal delta-method intervals. This is a model-based comparison.
 A causal interpretation additionally requires a well-defined intervention,
 adequate support, and assumptions that the other fitted intensities and
@@ -308,6 +312,48 @@ This counts all deaths, including deaths after exit. Add {cmd:competing(3)}
 to count only deaths before exit. The same margins call works if the fitted
 model omits {cmd:shiftinteract1()}. Run {cmd:toehaz_intervention_example.do}
 for a synthetic application using another equation order and time scale.
+
+{title:Splitting an intervention risk by event order}
+
+{pstd}
+{cmd:decompose(}{it:k}{cmd:)} reports how much of each arm's cumulative
+incidence occurs before and after modeled event {it:k}. For example, to
+count all deaths and show the contributions before and after exit, use
+
+{phang2}{cmd:. toehazmargins, outcome(1) intervene(2) decompose(3) closeon(2=3) landmark(365) horizons(365 730) per(1000)}{p_end}
+
+{pstd}
+All rows use the same starting population. A worker who dies before
+leaving contributes to the first part. A worker who leaves and then dies
+within the horizon contributes to the second part. The model averages
+over possible future exit dates in each arm. The second part is deaths
+after exit per 1,000 starting workers. Its denominator includes workers
+who never exit. Both parts can change just because the policy changes
+the timing of exit.
+
+{pstd}
+Specify {cmd:intervene()} and omit {cmd:competing()}. Choose one modeled
+intermediate equation distinct from the target and intervention. This
+event need not change the target rate. If the forecast requires another
+pending intermediate event, omit {cmd:decompose()} to obtain total risks.
+The intermediate event's status must be known up to the landmark. A
+prior occurrence, including an entry-active state, puts all subsequent
+risk in the after part if the spell is otherwise eligible. A permanent
+closure without occurrence puts all risk in the before part, including
+when forcing the intervention closes the process. Recorded failures at
+the landmark follow the usual left-limit intervention convention.
+
+{pstd}
+For each group, profile and horizon, rows 1 to 3 retain the usual totals.
+Rows 4 to 6 are {cmd:before_force}, {cmd:before_defer}, and
+{cmd:before_difference}. Rows 7 to 9 are {cmd:after_force},
+{cmd:after_defer}, and {cmd:after_difference}. Each difference is force
+minus defer. The after estimates and gradients equal total minus before.
+The joint covariance includes the covariance between those rows.
+All parts use the same fitted model. When both specifications are supported,
+the before part agrees with {cmd:competing(}{it:k}{cmd:)} on the same
+eligible spells still free of event {it:k} at the landmark. A separate model
+ending follow-up at that event can give different estimates.
 
 {title:Standardization and inference}
 
@@ -402,7 +448,9 @@ covariates are set. {cmd:r(at)} gives the covariate values of each profile.
 {phang}
 {cmd:r(index)} maps the same rows to group ID, group value, profile number,
 component number and eligible group size. {cmd:r(components)} gives the
-ordered component names. {cmd:r(N)} counts eligible forecast rows once across groups.
+ordered component names. {cmd:r(N)} counts eligible forecast rows once across
+groups. With {cmd:decompose()}, {cmd:r(decompose)} gives the intermediate
+equation number as a local macro.
 
 {phang}
 {cmd:r(J)} and {cmd:r(V)} are the gradients and joint covariance of all rows
@@ -461,6 +509,21 @@ other reasons can change these risks by changing time spent on welfare.
 {pstd}
 Both forecasts project 365 days using the fitted exit rates. All 925 spells
 whose horizon falls after the archive closes contribute to both averages.
+
+{title:Invitation and dispatch example}
+
+{pstd}
+Run {cmd:toehaz_intervention_example.do} to fit the simulated account model.
+This do-file replaces the data in memory. Compare an invitation at month
+two with deferral and split cancellations by whether dispatch occurs first.
+
+{phang2}{cmd:. toehazmargins, outcome(2) intervene(3) closeon(3=1) landmark(2) horizons(3 8) per(100) decompose(1)}{p_end}
+
+{pstd}
+Over eight months the paired difference per 100 starting accounts is
+12.410 cancellations, comprising 3.359 before dispatch and 9.051 after
+dispatch. The command integrates over possible dispatch dates separately
+under each policy.
 
 {title:Natural course with closure}
 

@@ -488,7 +488,7 @@ class Projection:
 
 def _exp_weights(cumulative):
     """Integral of exp(-linear hazard) against each endpoint basis on [0,1]."""
-    start, stop = cumulative[:, :-1], cumulative[:, 1:]
+    start, stop = cumulative[..., :-1], cumulative[..., 1:]
     z = np.abs(stop - start)
     # Work from the smaller exponent. Both weights remain bounded even
     # when the pre-minus-post rate changes sign or approaches zero.
@@ -508,15 +508,16 @@ def _exp_weights(cumulative):
 
 def _small_target_weights(a, h, left, right):
     """Evaluate rare-target incidence without differencing two survivals."""
-    small = np.maximum(h[:, :-1], h[:, 1:]) < 1e-5
+    peak = np.maximum(h[..., :-1], h[..., 1:])
+    small = (peak > 0) & (peak < 1e-5)
     if not np.any(small):
         return
-    initial = h[:, :-1][small]
-    change = h[:, 1:][small] - initial
+    initial = h[..., :-1][small]
+    change = h[..., 1:][small] - initial
     # The cubic expansion of 1-exp(-H) has relative error < 5e-17
     # here. Integrate its polynomial terms against exp(-A) exactly.
     powers = np.arange(1, 6)[:, None]
-    z = (a[:, 1:] - a[:, :-1])[small]
+    z = (a[..., 1:] - a[..., :-1])[small]
     moments = hyp1f1(powers, powers + 1, -z) / powers
     coef = np.array(
         [
@@ -526,12 +527,13 @@ def _small_target_weights(a, h, left, right):
             change**3 / 6,
         ]
     )
-    scale = np.exp(-a[:, :-1][small])
+    scale = np.exp(-a[..., :-1][small])
     left[small] = scale * np.sum(coef * (moments[:-1] - moments[1:]), axis=0)
     right[small] = scale * np.sum(coef * moments[1:], axis=0)
 
 
-def future_batch(model, ids, lp, gradient, force=False):
+def reference_batch(model, ids, lp, gradient, force=False):
+    """General finite-state and adaptive solver, also used as a reference."""
     risk = np.zeros((len(ids), len(model.grid), len(model.h)))
     jac = np.zeros((*risk.shape, lp.shape[-1])) if gradient else None
     horizons, inverse = np.unique(model.h, return_inverse=True)
@@ -571,10 +573,24 @@ def future_batch(model, ids, lp, gradient, force=False):
     return risk, jac
 
 
+def future_batch(model, ids, lp, gradient, force=False):
+    if model.policy is None:
+        return reference_batch(model, ids, lp, gradient, force)
+    from toehaz_policy import policy_batch
+
+    return policy_batch(model, ids, lp, gradient, force)
+
+
 def paired_batch(model, ids, lp):
     """Use one historical posterior and differentiate both prospective arms."""
-    now, dnow = future_batch(model, ids, lp, True, force=True)
-    defer, ddefer = future_batch(model, ids, lp, True)
+    if getattr(model, "decompose", None) is None:
+        now, dnow = future_batch(model, ids, lp, True, force=True)
+        defer, ddefer = future_batch(model, ids, lp, True)
+    else:
+        from toehaz_policy import policy_batch
+
+        now, dnow = policy_batch(model, ids, lp, True, True, split=True)
+        defer, ddefer = policy_batch(model, ids, lp, True, False, split=True)
     risks = np.stack((now, defer, now - defer), axis=-1)
     slopes = np.stack((dnow, ddefer, dnow - ddefer), axis=-2)
     return risks.reshape(*risks.shape[:2], -1), slopes.reshape(

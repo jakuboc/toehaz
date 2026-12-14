@@ -44,6 +44,11 @@ toehaz td tc ti, `design' shiftinteract2(1 2) frailty(none) nolog
 toehazmargins, outcome(2) intervene(3) closeon(3=1) landmark(2) ///
         horizons(3 8) per(100)
 
+* Count cancellations before and after dispatch per 100 starting accounts.
+* Both parts and both invitation policies share the same fitted covariance.
+toehazmargins, outcome(2) intervene(3) closeon(3=1) landmark(2) ///
+        horizons(3 8) per(100) decompose(1)
+
 * Let invitations occur naturally while the account remains eligible.
 predict double natural_cancel, outcome(2) closeon(3=1) landmark(2) horizon(8)
 toehazmargins, outcome(2) closeon(3=1) landmark(2) horizons(3 8) per(100)

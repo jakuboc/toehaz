@@ -251,6 +251,23 @@ class RiskDesign:
             raise ValueError(
                 "intervene() must select a nonterminal modeled event."
             )
+        intermediate = local("decompose")
+        self.decompose = int(intermediate) - 1 if intermediate else None
+        if self.decompose is not None:
+            if (
+                self.policy is None
+                or self.stat != "risk"
+                or len(self.causes) != 1
+                or self.decompose in (self.causes[0], self.policy)
+                or not 0 <= self.decompose < self.K
+            ):
+                raise ValueError(
+                    "decompose() requires an intervention, a distinct "
+                    "intermediate equation and no competing endpoints."
+                )
+            # Its timing matters for the split even if it has no effect
+            # on the target rate. Trace its own dependencies as for states.
+            self.track = [self.decompose]
         self.eq = local("equations").split()
         variables = local("design").split()
         blocks = list(
@@ -331,6 +348,12 @@ class RiskDesign:
                 labels = ["pooled"]
         if self.policy is not None:
             labels = ["force_now", "defer", "difference"]
+            if self.decompose is not None:
+                for part in ("before", "after"):
+                    labels.extend(
+                        f"{part}_{arm}"
+                        for arm in ("force", "defer", "difference")
+                    )
         component = local("component")
         if component and component not in labels:
             raise ValueError(
@@ -439,6 +462,14 @@ class RiskDesign:
         from toehaz_future import forecast_equations
 
         self.needed, self.pending = forecast_equations(self)
+        if self.decompose is not None:
+            extra = self.pending.any(axis=0)
+            extra[self.decompose] = False
+            if extra.any():
+                raise ValueError(
+                    "decompose() cannot integrate additional pending "
+                    "intermediate events. Omit decompose() for total risk."
+                )
         self.validate_future()
 
     def check_order(self, process, blocker, tied):
@@ -828,6 +859,7 @@ def attach_history(model, rows, person, origins, read, spec=None):
     options = {
         "statistic": "posterior",
         "intervene": "",
+        "decompose": "",
         "lefthistory": "left" if model.left else "",
         "horizons": "0",
         "start": "",
@@ -1015,6 +1047,25 @@ _parameters = jax.jit(forecast_parameters)
 _derivatives = jax.jit(_forecast_gradient)
 
 
+def _split_derivatives(beta, batch, prob, slope, layout, baseline):
+    """Pull back only the two arms' total and before-event risks."""
+    rows = np.arange(prob.shape[2]).reshape(-1, 9)
+    direct = rows[:, [0, 1, 3, 4]].ravel()
+    partials = _derivatives(
+        beta,
+        batch,
+        np.take(prob, direct, axis=2),
+        np.take(slope, direct, axis=2),
+        layout,
+        baseline,
+    )
+    pairs = np.asarray(partials).reshape(-1, 2, 2, len(beta))
+    total, before = pairs[:, 0], pairs[:, 1]
+    groups = np.stack((total, before, total - before), axis=1)
+    now, defer = groups[:, :, 0], groups[:, :, 1]
+    return np.stack((now, defer, now - defer), axis=2).reshape(-1, len(beta))
+
+
 def run():
     from sfi import Data, Macro, Matrix, Scalar, SFIToolkit
 
@@ -1097,6 +1148,9 @@ def run():
         # The numerical integration computes the derivative of each type's
         # conditional probability w.r.t. its equation log rates. Pull these
         # derivatives and the posterior derivatives back to Stata coefficients.
+        derivatives = (
+            _derivatives if model.decompose is None else _split_derivatives
+        )
         curves = None
         batch_size = 64
         if model.stat == "risk":
@@ -1140,7 +1194,7 @@ def run():
             else:
                 totals += risk.sum(axis=0)
                 jac += np.asarray(
-                    _derivatives(
+                    derivatives(
                         b, batch, prob, slope, model.layout, model.baseline
                     )
                 )

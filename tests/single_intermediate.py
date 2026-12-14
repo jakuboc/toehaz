@@ -10,6 +10,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import toehaz_future as future
+import toehaz_policy as policy
 import toehaz_risk as risk
 
 
@@ -164,7 +165,7 @@ class SingleIntermediate(unittest.TestCase):
                         actual, expected, atol=2e-9, rtol=2e-10
                     )
 
-    def test_short_horizon_uses_transition_matrix(self):
+    def test_short_horizon_uses_the_same_exact_integral(self):
         self.options["horizons"] = "0 .5 1.25"
         model, beta = self.model()
         ids = model.keep[:1]
@@ -173,20 +174,70 @@ class SingleIntermediate(unittest.TestCase):
         )
         lp = np.asarray(lp)
         expected = adaptive_arms(model, ids, lp)
-        original = future.Projection.markov_risks
         with (
             patch.object(future, "quad_vec", side_effect=AssertionError),
             patch.object(
                 future.Projection,
                 "markov_risks",
-                autospec=True,
-                side_effect=original,
-            ) as transitions,
+                side_effect=AssertionError,
+            ),
+            patch.object(
+                policy, "_one_event", wraps=policy._one_event
+            ) as integral,
         ):
             actual = future.paired_batch(model, ids, lp)
-        self.assertTrue(transitions.called)
+        self.assertEqual(integral.call_count, 2)
         for a, b in zip(actual, expected):
             np.testing.assert_allclose(a, b, atol=2e-13)
+
+    def test_competing_causes_and_closed_competitor(self):
+        self.options.update(competing="4 2", horizons="3.8 0 1.25 .5 1.25")
+        self.data["upgrade"][1] = 0.75
+        for joint in (False, True):
+            model, beta = self.model(joint)
+            ids = model.keep
+            self.assertEqual(len(ids), 2)
+            self.assertTrue(model.closed[ids[1], 1])
+            lp, _ = risk.forecast_parameters(
+                beta, model.batch(ids), model.layout, model.baseline
+            )
+            lp = np.asarray(lp)
+            for force in (False, True):
+                expected = future.reference_batch(model, ids, lp, True, force)
+                with patch.object(
+                    future, "reference_batch", side_effect=AssertionError
+                ):
+                    result = future.future_batch(model, ids, lp, True, force)
+                    plain, _ = future.future_batch(
+                        model, ids, lp, False, force
+                    )
+                for value, reference in zip(result, expected):
+                    np.testing.assert_allclose(value, reference, atol=1e-14)
+                np.testing.assert_array_equal(plain, result[0])
+                np.testing.assert_array_equal(plain[..., 2], plain[..., 4])
+                np.testing.assert_array_equal(plain[..., 1], 0.0)
+
+    def test_shared_schedule_keeps_individual_rates(self):
+        # The unobserved future upgrade times differ, as do the scores.
+        for key in ("land", "origin", "end_upgrade", "end_offer"):
+            self.data[key][1] = self.data[key][0]
+        self.options.update(horizons="3.8 .5 1.25 0 .5")
+        model, beta = self.model(True)
+        ids = model.keep
+        lp, _ = risk.forecast_parameters(
+            beta, model.batch(ids), model.layout, model.baseline
+        )
+        lp = np.asarray(lp)
+        for force in (False, True):
+            schedule = policy._schedule(
+                model, ids, (2, 1), np.unique(model.h), force, 1
+            )
+            self.assertEqual(len(schedule.edges), 1)
+            expected = future.reference_batch(model, ids, lp, True, force)
+            actual = future.future_batch(model, ids, lp, True, force)
+            for value, reference in zip(actual, expected):
+                np.testing.assert_allclose(value, reference, atol=1e-14)
+            self.assertNotEqual(actual[0][0, 0, 0], actual[0][1, 0, 0])
 
     def test_event_linked_stop_and_force_closure(self):
         self.options.update(
@@ -259,6 +310,54 @@ class SingleIntermediate(unittest.TestCase):
                         rtol=1e-9,
                         atol=1e-23,
                     )
+
+    def test_many_fixed_cuts_reuse_a_bounded_exposure_grid(self):
+        # Exceed the exposure cache limit. A repeated schedule and many
+        # redundant cuts must still give the constant-rate solution.
+        workers = 12
+        points = np.linspace(0, 12, 385)
+        edges = np.tile(points, (workers, 1))
+        codes = np.ones((workers, len(points) - 1, 1), dtype=np.int32)
+        schedule = policy.Schedule(
+            edges,
+            (codes, 2 * codes),
+            (3 * codes, 3 * codes),
+            np.array([0.0, 1.5]),
+            np.arange(workers),
+        )
+        t = np.array([1.5, 6, 12])
+        beta = np.log([0.08, 0.09, 0.21])
+
+        def solution(b):
+            d, x, after = np.exp(b)
+            q = d + x
+            time = -np.expm1(-q * t) / q
+            alive = (
+                np.exp(-after * t) * np.expm1((after - q) * t) / (after - q)
+            )
+            return np.stack((d * time + x * (time - alive), d * time))
+
+        lp = np.tile(np.r_[0, beta], (workers, 1, 1))
+        result = policy._one_event(schedule, lp, t, True, True)
+        step = 1e-5
+        changes = [
+            (solution(beta + v) - solution(beta - v)) / (2 * step)
+            for v in step * np.eye(len(beta))
+        ]
+        for k, (value, slope) in enumerate(result):
+            np.testing.assert_allclose(
+                value[:, 0],
+                np.tile(solution(beta)[k], (workers, 1)),
+                rtol=0,
+                atol=1e-13,
+            )
+            expected = np.stack(changes, axis=-1)[k]
+            np.testing.assert_allclose(
+                slope[:, 0, :, 1:],
+                np.tile(expected, (workers, 1, 1)),
+                rtol=0,
+                atol=1e-10,
+            )
 
     def test_additional_competing_endpoint_retains_quadrature(self):
         self.options.update(competing="4", horizons="3.8")

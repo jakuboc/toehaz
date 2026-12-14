@@ -1,4 +1,4 @@
-*! version 0.8.1 13dec2026
+*! version 0.8.2 14dec2026
 program define _toehaz_risk, rclass
         version 16.1
         syntax [if] [in], OUTcome(integer) HOrizons(numlist >=0 sort) ///
@@ -6,6 +6,7 @@ program define _toehaz_risk, rclass
                 PER(real 1) Generate(varname) SCHEDuled EXTENDCalendar ///
                 EVENTStop(string) ATVar(varlist numeric) STATistic(name) ///
                 INTERvene(numlist integer min=1 max=1) CLOSEOn(string) ///
+                DECompose(numlist integer min=1 max=1) ///
                 COMPOnent(name) TRACK(numlist integer) ///
                 ORIGinals(varlist numeric) CHECK(name) COVars(varlist numeric)]
         if !inlist("`e(cmd)'", "toehaz", "toehazselect") {
@@ -173,10 +174,17 @@ program define _toehaz_risk, rclass
                 display as error `"`riskerror'"'
                 exit 498
         }
-        if "`intervene'" != "" & ///
-                "`components'" != "force_now defer difference" {
-                display as error "Incompatible Python engine for intervene()."
-                exit 498
+        if "`intervene'" != "" {
+                local expected force_now defer difference
+                if "`decompose'" != "" {
+                        local expected `expected' before_force before_defer ///
+                                before_difference after_force after_defer ///
+                                after_difference
+                }
+                if "`components'" != "`expected'" {
+                        display as error "Incompatible prediction engine."
+                        exit 498
+                }
         }
         return local components "`components'"
         return scalar N = `nused'

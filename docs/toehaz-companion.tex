@@ -7,7 +7,7 @@
 
 \title{Timing-of-events models with \texttt{toehaz}}
 \author{}
-\date{Technical companion, version 0.8.1\\13 December 2026}
+\date{Technical companion, version 0.8.2\\14 December 2026}
 
 \begin{document}
 
@@ -1032,6 +1032,35 @@ recorded as paid work. Evaluate the two rates with the sanction active
 for the immediate arm and inactive for the deferred arm. With
 \texttt{frailty(none)}, the sum over types has a single term.
 
+To compute the integral when these endpoints are the only possible next
+events, start each type with survival $S=1$ and target incidence $F=0$.
+Split follow-up at every rate change and requested horizon. On an interval
+of length $\Delta$, let $r$ be the target rate and $q$ the sum of rates
+of all open endpoints. With $z=q\Delta$, the updates are
+\[
+ F^+=F+S\,r\Delta\,\phi(z), \qquad S^+=S e^{-z},\qquad
+ \phi(z)=\frac{1-e^{-z}}{z}.
+\]
+In Rotterdam, $S$ is the probability of still receiving welfare at the
+start of the interval. Among recipients still on welfare, the probability
+of leaving during this interval is $1-e^{-z}$. When $q>0$, the fraction
+of exits going to paid work is $r/q$. A closed exit route contributes
+zero to $q$.
+
+For a change in the fitted coefficients write $dz=\Delta\,dq$. Using
+survival at the start of the interval gives
+\[
+\begin{aligned}
+ dF^+ &= dF+\Delta\{(r\,dS+S\,dr)\phi(z)+Sr\,\phi'(z)\,dz\},\\
+ dS^+ &= e^{-z}(dS-S\,dz).
+\end{aligned}
+\]
+At zero exposure $\phi(0)=1$ and $\phi'(0)=-1/2$. The command computes
+rate shares on a common log scale and uses a series near zero. In each
+intervention arm it evaluates the intervals for all requested horizons
+together. A change in one interval's rate affects incidence in that
+interval and survival into every later interval.
+
 If the target is the only remaining transition in an intervention arm,
 the calculation simplifies further. For instance, once the reminder
 policy has been set in the account example, only payment can occur.
@@ -1043,12 +1072,12 @@ payment rates up to $h$. The conditional risk and its gradient are
 The command accumulates these exposures across the requested horizons,
 changing rates at the fitted boundaries.
 
-If intermediate modeled events change the rates, the integrand for each
-type is the expected target intensity times the indicator that all endpoints
-are still event-free, under that type's joint transition process.
-The calculation propagates state probabilities over constant-rate intervals.
+If intermediate modeled events change the rates, average the target
+intensity over possible histories for each type, assigning zero to
+histories on which a target or competing event has already occurred.
+The general solver propagates state probabilities over constant-rate intervals.
 Duration bands measured from a future trigger require integration over its
-possible occurrence times. A modeled trigger is linked by equation number;
+possible occurrence times. A modeled trigger is linked by equation number.
 \texttt{scheduled} declares external dates known at the landmark.
 For a stop driven by a modeled event use, for example,
 \texttt{eventstop(stopvar=3)}. The window then closes when event 3 occurs
@@ -1104,11 +1133,42 @@ target hazards. Differentiating the piece integrals gives the rate
 gradients. The fitted clocks, interactions and stops determine $d_0,x,d_1$.
 Both arms use the common pre-intervention frailty posterior in the
 standardized risk and its derivatives.
-More complex paths with reachable lag bands use adaptive quadrature.
+
+The direct integral applies even when the horizon ends at or before the
+first lag change. Within a batch, spells with the same timing schedule share
+the interval boundaries and the fitted terms active on each interval.
+The calculation reuses them across types and horizons. It truncates
+$B_h(s)$ separately at each requested $h$ and evaluates rates and
+posterior weights for each spell. More complex paths with reachable lag
+bands use adaptive quadrature.
+
 The calculation also works after
 \texttt{estimates use} with the saved coefficients and covariance matrix.
 Supply the history and covariates in memory and select the intended
 forecast cohort explicitly when the estimation sample indicator is unavailable.
+
+\subsection*{Separating incidence before and after the intermediate event}
+The two terms in the integral for $F(h)$ answer different questions.
+For example, how many accounts cancel before dispatch, and how many
+cancel after dispatch by the same horizon? For an account
+awaiting dispatch at the prediction date, the two probabilities are
+\[
+ F_{\rm before}(h)=\int_0^h e^{-A(s)}d_0(s)\,ds,\qquad
+ F_{\rm after}(h)=F(h)-F_{\rm before}(h).
+\]
+The second probability includes the chance of dispatch. Both components
+are averaged over the same eligible accounts, including those with no
+dispatch by the horizon. For an otherwise eligible account with a prior
+dispatch, including one known at entry, all subsequent cancellations
+belong to the after part. If dispatch is permanently ruled out, any
+cancellation belongs to the before part.
+
+In an \texttt{intervene()} forecast, specify \texttt{decompose()} with the
+equation number of a distinct intermediate event. This requires a single
+target, no competing endpoint and no additional pending intermediate
+event. The split uses the same model and history for both parts. A model
+fitted with follow-up ending at dispatch can give a different
+before-dispatch risk.
 
 \subsection*{Closure and intervention on an event time}
 With \texttt{closeon($k$=$l$)}, event $l$ permanently closes intermediate
@@ -1169,11 +1229,20 @@ toehaz td tc ti, failures(dispatched cancelled invited) ///
 toehazmargins, outcome(2) intervene(3) closeon(3=1) ///
     landmark(2) horizons(3 8) per(100)
 \end{verbatim}
+To see both parts of the total, specify dispatch in \texttt{decompose()}.
+\begin{verbatim}
+toehazmargins, outcome(2) intervene(3) closeon(3=1) ///
+    landmark(2) horizons(3 8) per(100) decompose(1)
+\end{verbatim}
 Among the 1,588 accounts eligible just before month 2, the fitted risks
 of cancellation over the following 8 months are 27.297 per 100 with an
 immediate invitation and 14.887 per 100 with invitation deferred. Their
 difference is 12.410 per 100 (clustered SE 1.149, pointwise 95\% interval
-10.157--14.663). Omitting \texttt{shiftinteract2()} from the fit imposes
+10.157--14.663). Of the 12.410 extra cancellations per 100, 3.359 occur
+before dispatch and 9.051 after it. Earlier dispatch alone can change
+which cancellations fall into each group.
+
+Omitting \texttt{shiftinteract2()} from the fit imposes
 $\gamma_2=0$ and the same margins call integrates over dispatch. For a
 natural-course forecast, let invitations occur under their fitted hazard.
 \begin{verbatim}
@@ -1288,6 +1357,12 @@ For each group, profile and horizon in a paired forecast, \texttt{r(table)} repo
 \texttt{r(components)} names the components and \texttt{r(index)} identifies
 groups, profiles, components and their eligible counts. \texttt{r(J)} is the
 Jacobian of the reported estimates and \texttt{r(V)} their joint covariance.
+With \texttt{decompose()}, two more triplets follow the usual three rows
+at each horizon. They report the before and after components in the
+same arm order. For each policy the gradient of the after component is
+$J_{\rm after}=J_{\rm total}-J_{\rm before}$. Stacking all rows before
+forming $J\widehat VJ'$ retains the covariance between components,
+policies and horizons.
 Let $J_D=J_{\rm now}-J_{\rm defer}$ be the gradient of the difference on
 the unit scale. With \texttt{per($q$)}, the reported difference is $qD(h)$
 and its standard error is $q\sqrt{J_D\widehat VJ_D'}$.
@@ -1299,6 +1374,7 @@ and limits. Paired interventions report cumulative risks and their difference
 jointly. They take \texttt{at()} and \texttt{over()} while reserving the
 components and contrast for the two policies.
 
+\clearpage
 \subsection*{First sanctions in Rotterdam}
 After the men's baseline fit, run
 \begin{verbatim}
@@ -1320,7 +1396,6 @@ for the target spell, keeping the covariates of related spells observed.
 At each horizon the reported contrast subtracts the mean for men under 25
 from the mean for men aged 25--34, weighting eligible spells equally.
 
-\clearpage
 \begin{thebibliography}{9}
 
 \bibitem{abbring}
