@@ -8,7 +8,7 @@
 \title{Selecting the support of a timing-of-events model\\
 with \texttt{toehazselect}}
 \author{}
-\date{Technical companion, version 0.8.2\\14 December 2026}
+\date{Technical companion, version 0.8.3\\15 December 2026}
 
 \begin{document}
 \maketitle
@@ -364,11 +364,16 @@ errors condition on their respective supports.
 
 \section{Prediction after a support search}
 \texttt{predict} and \texttt{toehazmargins} use the final
-\texttt{toehaz} parameters. Let $w_{im}(L^-)$ denote the posterior weight
-of a selected type immediately before landmark $L$. It is proportional to
-its selected share times the likelihood of the observed history through
-$L^-$, including relevant spells of the same person under
-\texttt{subject()}. Both intervention arms use these same weights. For
+\texttt{toehaz} parameters. For an ordinary forecast, the posterior
+weight $w_{im}(L)$ of each selected type is proportional to its share
+times the likelihood of the observed history through landmark $L$,
+including relevant spells under \texttt{subject()}. An invitation at
+$L$ therefore informs the weights and activates its fitted effects.
+If the account is still awaiting an invitation, the forecast averages
+over its possible arrival dates while the account remains eligible.
+
+For a paired intervention, both arms use $w_{im}(L^-)$, calculated
+from the same history immediately before the landmark. For
 arm $a$, let $F^a_{im}(h)$ be the target's cumulative incidence by elapsed
 horizon $h$ conditional on this history and type. Over the same $n$
 eligible spells and for reporting scale $c=\texttt{per()}$, the

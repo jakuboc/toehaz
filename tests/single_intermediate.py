@@ -38,7 +38,7 @@ def adaptive_arms(model, ids, lp):
 class SingleIntermediate(unittest.TestCase):
     def setUp(self):
         # Offer (1), upgrade (2) and cancellation (3). Closing a ticket (4)
-        # is an optional competing endpoint in the fallback test.
+        # is an optional competing endpoint.
         self.options = {
             "k": "4",
             "times": "offer upgrade cancel ticket",
@@ -359,7 +359,7 @@ class SingleIntermediate(unittest.TestCase):
                 atol=1e-10,
             )
 
-    def test_additional_competing_endpoint_retains_quadrature(self):
+    def test_additional_competing_endpoint_uses_exact_integral(self):
         self.options.update(competing="4", horizons="3.8")
         model, beta = self.model()
         ids = model.keep[:1]
@@ -368,9 +368,10 @@ class SingleIntermediate(unittest.TestCase):
         )
         lp = np.asarray(lp)
         expected = adaptive_arms(model, ids, lp)
-        with patch.object(future, "quad_vec", wraps=future.quad_vec) as quad:
+        with patch.object(
+            future, "reference_batch", side_effect=AssertionError
+        ):
             actual = future.paired_batch(model, ids, lp)
-        self.assertTrue(quad.called)
         for a, b in zip(actual, expected):
             np.testing.assert_allclose(a, b, atol=2e-12)
 

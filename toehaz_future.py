@@ -487,49 +487,93 @@ class Projection:
 
 
 def _exp_weights(cumulative):
-    """Integral of exp(-linear hazard) against each endpoint basis on [0,1]."""
-    start, stop = cumulative[..., :-1], cumulative[..., 1:]
-    z = np.abs(stop - start)
-    # Work from the smaller exponent. Both weights remain bounded even
-    # when the pre-minus-post rate changes sign or approaches zero.
-    mass = np.ones_like(z)
-    np.divide(-np.expm1(-z), z, out=mass, where=z != 0)
-    far = np.empty_like(z)
-    small = z < 1e-3
-    x = z[small]
-    far[small] = 0.5 + x * (-1 / 3 + x * (1 / 8 - x / 30))
-    x = z[~small]
-    far[~small] = (mass[~small] - np.exp(-x)) / x
-    scale = np.exp(-np.minimum(start, stop))
-    near, far = (mass - far) * scale, far * scale
-    increasing = start <= stop
-    return np.where(increasing, near, far), np.where(increasing, far, near)
+    """Integrate exp(-linear hazard) against both unit-interval bases."""
+    a, b = cumulative[..., :-1], cumulative[..., 1:]
+    half = 0.5 * (b - a)
+    wide = np.abs(half) > 0.25
+    # Around the midpoint, the weights are proportional to g +/- g',
+    # where g(x) = sinh(x)/x. Truncate after x^10 and x^11 respectively.
+    # At |x| <= 1/4 both omitted tails are below 1e-17. This also covers
+    # equal rates without division and handles both directions at once.
+    x = np.where(wide, 0.0, half)
+    u = x * x
+    even = 1 / 362880 + u / 39916800
+    even = 1 / 120 + u * (1 / 5040 + u * even)
+    even = 1 + u * (1 / 6 + u * even)
+    odd = 1 / 3991680 + u / 518918400
+    odd = 1 / 840 + u * (1 / 45360 + u * odd)
+    odd = x * (1 / 3 + u * (1 / 30 + u * odd))
+    scale = 0.5 * np.exp(-0.5 * a - 0.5 * b)
+    left = scale * (even + odd)
+    right = scale * (even - odd)
+
+    if wide.any():
+        # Factor out the smaller exponent to avoid overflow in sinh.
+        change = half[wide]
+        z = 2 * np.abs(change)
+        mass = -np.expm1(-z) / z
+        far = (mass - np.exp(-z)) / z
+        level = np.exp(-np.minimum(a[wide], b[wide]))
+        left[wide] = level * np.where(change > 0, mass - far, far)
+        right[wide] = level * np.where(change > 0, far, mass - far)
+    return left, right
+
+
+def _exp_moments(z):
+    """Moments M_k = integral t^k exp(-zt) dt on [0,1] for z >= 0."""
+    # One hypergeometric function gives M_4. Integration by parts in
+    # descending order involves only sums, including in the limit z = 0.
+    # For large z, M_4 may underflow while M_0 is still representable.
+    # Beyond 64 the relative error of replacing the upper limit by
+    # infinity is below 1.3e-22 for all five moments.
+    large = z > 64
+    has_large = large.any()
+    x = np.minimum(z, 64) if has_large else z
+    tail = np.exp(-x)
+    m4 = hyp1f1(5.0, 6.0, -x) / 5
+    m3 = (tail + x * m4) / 4
+    m2 = (tail + x * m3) / 3
+    m1 = (tail + x * m2) / 2
+    m0 = tail + x * m1
+    if has_large:
+        inverse = 1 / z[large]
+        m0[large] = inverse
+        m1[large] = inverse * inverse
+        m2[large] = 2 * m1[large] * inverse
+        m3[large] = 3 * m2[large] * inverse
+        m4[large] = 4 * m3[large] * inverse
+    return m0, m1, m2, m3, m4
+
+
+def _rare_weights(start, stop, initial, final):
+    """Integrate a rare target's incidence without subtracting survivals."""
+    # The cubic expansion of 1-exp(-H) has relative error < 5e-17
+    # for 0 <= H < 1e-5. The pre-event cumulative hazard is nondecreasing.
+    m0, m1, m2, m3, m4 = _exp_moments(stop - start)
+    change = final - initial
+    p0 = initial * (1 - initial / 2 + initial * initial / 6)
+    p1 = change * (1 - initial + initial * initial / 2)
+    p2 = -change * change * (1 - initial) / 2
+    p3 = change * change * change / 6
+    scale = np.exp(-start)
+    left = scale * (
+        p0 * (m0 - m1) + p1 * (m1 - m2) + p2 * (m2 - m3) + p3 * (m3 - m4)
+    )
+    right = scale * (p0 * m1 + p1 * m2 + p2 * m3 + p3 * m4)
+    return left, right
 
 
 def _small_target_weights(a, h, left, right):
-    """Evaluate rare-target incidence without differencing two survivals."""
+    """Replace only the intervals at risk of cancellation."""
     peak = np.maximum(h[..., :-1], h[..., 1:])
     small = (peak > 0) & (peak < 1e-5)
-    if not np.any(small):
-        return
-    initial = h[..., :-1][small]
-    change = h[..., 1:][small] - initial
-    # The cubic expansion of 1-exp(-H) has relative error < 5e-17
-    # here. Integrate its polynomial terms against exp(-A) exactly.
-    powers = np.arange(1, 6)[:, None]
-    z = (a[..., 1:] - a[..., :-1])[small]
-    moments = hyp1f1(powers, powers + 1, -z) / powers
-    coef = np.array(
-        [
-            initial * (1 - initial / 2 + initial**2 / 6),
-            change * (1 - initial + initial**2 / 2),
-            -(change**2) * (1 - initial) / 2,
-            change**3 / 6,
-        ]
-    )
-    scale = np.exp(-a[..., :-1][small])
-    left[small] = scale * np.sum(coef * (moments[:-1] - moments[1:]), axis=0)
-    right[small] = scale * np.sum(coef * moments[1:], axis=0)
+    if small.any():
+        left[small], right[small] = _rare_weights(
+            a[..., :-1][small],
+            a[..., 1:][small],
+            h[..., :-1][small],
+            h[..., 1:][small],
+        )
 
 
 def reference_batch(model, ids, lp, gradient, force=False):
@@ -574,8 +618,6 @@ def reference_batch(model, ids, lp, gradient, force=False):
 
 
 def future_batch(model, ids, lp, gradient, force=False):
-    if model.policy is None:
-        return reference_batch(model, ids, lp, gradient, force)
     from toehaz_policy import policy_batch
 
     return policy_batch(model, ids, lp, gradient, force)

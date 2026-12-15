@@ -1,5 +1,5 @@
 {smcl}
-{* version 0.8.2, 14dec2026}{...}
+{* version 0.8.3, 15dec2026}{...}
 {title:toehaz}
 
 {pstd}
@@ -422,8 +422,11 @@ shares, the covariance, and the available failures and exposure in each band.
 {pstd}
 Use {cmd:predict} for spell-level
 predictions and {help toehazmargins} for standardized risks, contrasts,
-and standard errors. Both commands use the fitted frailty distribution
-and the available history through the landmark. For a paired comparison,
+and standard errors. An ordinary forecast uses the fitted frailty
+distribution and the observed history through the landmark, including
+events on that date. If an event can still occur, the forecast averages
+over its possible future dates. Use {cmd:closeon()} to specify when
+another event ends eligibility. For a paired comparison,
 {cmd:toehazmargins, intervene()} uses the history immediately before
 the landmark in both arms. With one intermediate event and no competing
 endpoint, {cmd:decompose()} also reports how much of each risk occurs

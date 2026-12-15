@@ -1,4 +1,4 @@
-"""Batched exact cumulative incidence for paired timing interventions."""
+"""Shared event schedules and batched integration for cumulative risks."""
 
 from typing import NamedTuple
 
@@ -29,11 +29,13 @@ def _edges(boundaries, limit):
     return result
 
 
-def _schedule(model, ids, hazards, horizons, force, event):
+def _schedule(model, ids, hazards, horizons, force, event, templates=None):
     """Resolve the fixed clocks once, independently of rates and latent type."""
     land = model.L[ids]
     origin = model.O[ids]
-    policy = model.policy
+    # None denotes an external trigger or a fixed stop, so absence of a
+    # policy must not match that source on an ordinary forecast.
+    policy = -1 if model.policy is None else model.policy
     clocks = []
     anchors = [land, origin]
     for j in hazards:
@@ -88,7 +90,7 @@ def _schedule(model, ids, hazards, horizons, force, event):
             dates = start[first, None] + cuts
             if source != policy:
                 dates = dates - land
-            if event is not None and source == event:
+            if j == hazards[0] and event is not None and source == event:
                 lags = cuts[cuts < horizons[-1]]
             bounds.extend((dates, until))
             shifts.append((source, stopper, dates, until, codes))
@@ -103,14 +105,17 @@ def _schedule(model, ids, hazards, horizons, force, event):
             index += at >= date[:, None]
         return np.asarray(codes, dtype=np.int32)[index]
 
-    def features(j, fixed, shifts, after=None):
+    def features(j, fixed, shifts, after):
+        # A template names the jumps that have occurred and the elapsed
+        # time on each jump's own clock. Stops precede overlap checks.
         columns = list(fixed)
         active = []
-        for source, stopper, current, on, codes in shifts:
-            if after is not None and stopper == event:
+        for source, stopper, current, on, codes, cuts in shifts:
+            if stopper in after:
                 current = np.zeros_like(current)
-            elif after is not None and source == event:
-                current = np.where(on, codes[after + 1], 0)
+            elif source in after:
+                k = np.searchsorted(cuts, after[source], side="right")
+                current = np.where(on, codes[k], 0)
             active.append(current)
             columns.append(current)
         if model.pairs[j]:
@@ -121,18 +126,25 @@ def _schedule(model, ids, hazards, horizons, force, event):
             )
         return np.stack(columns, axis=-1)
 
-    pre, post = [], []
+    if templates is None:
+        templates = []
+        if event is not None:
+            templates = [(hazards[0], {event: lag}) for lag in lags]
+    pre = []
+    post = [None] * len(templates)
     for j, (fixed, triggers) in zip(hazards, blocks):
         columns = [np.full(at.shape, model.baseline[j], dtype=np.int32)]
         columns.extend(band(dates, codes) for dates, codes in fixed)
         shifts = []
-        for source, stopper, dates, stop, codes in triggers:
+        for r, (source, stopper, dates, stop, codes) in enumerate(triggers):
             on = at < stop
             current = np.where(on, band(dates, codes), 0)
-            shifts.append((source, stopper, current, on, codes))
-        pre.append(features(j, columns, shifts))
-        if j == hazards[0] and event is not None:
-            post = [features(j, columns, shifts, k) for k in range(len(lags))]
+            cuts = model.triggers[j][r][3]
+            shifts.append((source, stopper, current, on, codes, cuts))
+        pre.append(features(j, columns, shifts, {}))
+        for k, (hazard, after) in enumerate(templates):
+            if j == hazard:
+                post[k] = features(j, columns, shifts, after)
     return Schedule(edges, tuple(pre), tuple(post), lags, rows.ravel())
 
 
@@ -262,6 +274,26 @@ def _competing(schedule, lp, closed, horizons, gradient):
     return risk, jac
 
 
+def _lags(model, hazards, event, horizon):
+    """Collect all reachable shifts on the same modeled clock."""
+    clocks = [
+        cuts[cuts < horizon]
+        for j in hazards
+        for source, _, _, cuts, _ in model.triggers[j]
+        if source == event
+    ]
+    return np.unique(np.concatenate([np.zeros(1), *clocks]))
+
+
+def _jump_grid(edges, lags, rows, limit):
+    """Split jump times at all crossings with a fixed cut or horizon."""
+    knots = _edges([edges - lag for lag in lags], limit)
+    index = np.zeros_like(knots[:, :-1], dtype=np.intp)
+    for cut in edges[:, 1:-1].T:
+        index += knots[:, :-1] >= cut[:, None]
+    return knots, index[rows], np.diff(knots, axis=1)[rows, None]
+
+
 def _overlaps(edges, knots, lags, n):
     """Band exposures by jump knot and fixed interval, in bounded tiles."""
     # A knot can move a lag boundary through a fixed interval. Between
@@ -278,32 +310,37 @@ def _overlaps(edges, knots, lags, n):
             yield k, span, np.maximum(right - left, 0.0)
 
 
-def _one_event(schedule, lp, horizons, gradient, split):
-    """Integrate a first jump and subsequent target incidence exactly."""
+def _one_event(
+    schedule, lp, horizons, gradient, split, *, direct=True, survival=False
+):
+    """Integrate a first jump and subsequent incidence or survival."""
     from toehaz_future import _exp_weights, _small_target_weights
 
     edges, pre, post, lags, rows = schedule
     n, cells, p = lp.shape
     f = edges.shape[1] - 1
-    # All horizons are fixed cuts. Include every crossing of a shifted
-    # lag with a fixed cut, even if a shorter horizon has no such crossing.
-    knots = _edges([edges - lag for lag in lags], horizons[-1])
-    index = np.zeros_like(knots[:, :-1], dtype=np.intp)
-    for cut in edges[:, 1:-1].T:
-        index += knots[:, :-1] >= cut[:, None]
-    index = index[rows, None]
-    width = np.diff(knots, axis=1)[rows, None]
-    target, jump = [_Rate(lp, group, rows) for group in pre]
-    d, x = [
-        np.exp(np.take_along_axis(rate.log, index, axis=2))
-        for rate in (target, jump)
+    knots, index, width = _jump_grid(edges, lags, rows, horizons[-1])
+    index = index[:, None]
+    # Additional pre-jump rates remove probability from this branch.
+    # Their own first-jump paths are integrated separately.
+    initial = [_Rate(lp, group, rows) for group in pre]
+    target, jump = initial[:2]
+    d, x, *other = [
+        np.exp(np.take_along_axis(rate.log, index, axis=2)) for rate in initial
     ]
     after = [_Rate(lp, group, rows) for group in post]
     rates = [np.exp(rate.log) for rate in after]
     a = np.zeros((n, cells, knots.shape[1]))
-    a[..., 1:] = np.cumsum((d + x) * width, axis=2)
-    left, right = _exp_weights(a)
-    before = width * d * (left + right)
+    total_rate = d + x
+    for extra in other:
+        total_rate += extra
+    a[..., 1:] = np.cumsum(total_rate * width, axis=2)
+    if not survival:
+        left, right = _exp_weights(a)
+        # In a race between mutually exclusive intermediates only one
+        # branch counts a direct target. Its hazard affects both branches.
+        target_mass = width * d if direct else 0.0
+        before = target_mass * (left + right)
 
     # Reuse the same geometry for both the integral and its adjoint.
     # Limit temporary storage even for dense custom calendar grids.
@@ -336,10 +373,15 @@ def _one_event(schedule, lp, horizons, gradient, split):
         for b, span, lengths in overlaps():
             h[..., span] += np.einsum("bkf,bcf->bck", lengths[rows], active[b])
         alive_l, alive_r = _exp_weights(a + h)
-        hit_l = left - alive_l
-        hit_r = right - alive_r
-        _small_target_weights(a, h, hit_l, hit_r)
-        first = before * include
+        if survival:
+            # Paths with no first jump are accounted for separately.
+            hit_l, hit_r = alive_l, alive_r
+            first = 0.0
+        else:
+            hit_l = left - alive_l
+            hit_r = right - alive_r
+            _small_target_weights(a, h, hit_l, hit_r)
+            first = before * include
         jump_mass = x * width * include
         second = jump_mass * (hit_l + hit_r)
         total = first + second
@@ -351,10 +393,14 @@ def _one_event(schedule, lp, horizons, gradient, split):
 
         # A pre-jump rate affects all later survival, and only the
         # right-endpoint basis within its own interval.
-        own = width * d * right * include
+        own = 0.0 if survival else target_mass * right * include
         loss = width * (_later(total) + own + jump_mass * hit_r)
         slope = target.pull(fold(first - d * loss))
         slope += jump.pull(fold(second - x * loss))
+        for rate, intensity in zip(initial[2:], other):
+            slope += rate.pull(fold(-intensity * loss))
+        if survival:
+            jump_mass = -jump_mass
         node = np.zeros_like(a)
         node[..., :-1] = jump_mass * alive_l
         node[..., 1:] += jump_mass * alive_r
@@ -372,7 +418,7 @@ def _one_event(schedule, lp, horizons, gradient, split):
 
 
 def policy_batch(model, ids, lp, gradient, force, split=False):
-    """Dispatch according to events still open under this intervention."""
+    """Dispatch by open events for an ordinary forecast or a policy arm."""
     from toehaz_future import reference_batch
 
     ids = np.asarray(ids)
@@ -428,7 +474,44 @@ def policy_batch(model, ids, lp, gradient, force, split=False):
             if split:
                 store(index, early, before, dbefore)
 
-    other = np.flatnonzero(open_target & (count > 0) & ~single)
+    remaining = open_target & (count > 0) & ~single
+    if not split and remaining.any():
+        # Keep distinct risk sets separate, even when spells share a batch.
+        for pattern in np.unique(pending[remaining], axis=0):
+            events = np.flatnonzero(pattern)
+            index = np.flatnonzero(
+                remaining & (pending == pattern).all(axis=1)
+            )
+            if len(events) == 1:
+                from toehaz_competing import competing_event
+
+                result = competing_event(
+                    model,
+                    ids[index],
+                    lp[index],
+                    horizons,
+                    gradient,
+                    events[0],
+                    force,
+                )
+            elif len(events) == 2 and len(model.causes) == 1:
+                from toehaz_ordered import ordered_events
+
+                result = ordered_events(
+                    model,
+                    ids[index],
+                    lp[index],
+                    horizons,
+                    gradient,
+                    events,
+                    force,
+                )
+            else:
+                continue
+            store(index, result)
+            remaining[index] = False
+
+    other = np.flatnonzero(remaining)
     if len(other):
         # The reference implementation already preserves caller order.
         values, slopes = reference_batch(

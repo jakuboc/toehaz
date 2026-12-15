@@ -1,5 +1,5 @@
 {smcl}
-{* version 0.8.2, 14dec2026}{...}
+{* version 0.8.3, 15dec2026}{...}
 {title:toehazselect}
 
 {pstd}
@@ -13,6 +13,9 @@ on the selected support and any gaps fixed at the floor.
 
 {pstd}
 After selection, {cmd:predict} and {help toehazmargins} use the final fit.
+An ordinary forecast updates the weights of the selected types using the
+history through the landmark, including events on that date. It averages
+over possible future event dates under each type's fitted hazards.
 For paired forecasts, {cmd:toehazmargins, intervene()} uses the selected
 types and the same pre-intervention weights in both arms. With one
 intermediate event and no competing endpoint, add {cmd:decompose()} to

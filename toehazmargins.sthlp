@@ -1,5 +1,5 @@
 {smcl}
-{* version 0.8.2, 14dec2026}{...}
+{* version 0.8.3, 15dec2026}{...}
 {title:Predictions and standardized comparisons after toehaz and toehazselect}
 
 {pstd}
@@ -175,19 +175,32 @@ posterior. Conditional on the frailty type, future transitions follow the
 fitted intensities, and each eligible intermediate event may occur once.
 
 {pstd}
-In an {cmd:intervene()} arm, the chosen event is forced or suppressed.
-When only the target and any competing endpoints remain, the command
-accumulates the target probability over intervals of constant rates.
-Within each interval it multiplies survival to the start by the chance
-of any endpoint in the interval and the target's share of the total rate.
-With one pending intermediate event and no competing endpoint, the command
-can integrate directly over the intermediate event time, even at horizons
-before the first lag cut. It splits that time at fixed rate changes and
-where a moving lag cut meets a fixed boundary or the horizon.
-Both calculations include analytical derivatives. For more complex paths,
-the general solver uses matrix exponentials when future transitions have
-constant effects and adaptive quadrature when their lag bands can change.
-Each trigger keeps its own clock.
+Ordinary risk and survival forecasts include events recorded at the
+landmark. A pending event can still occur later under its fitted hazard.
+With one pending intermediate, the calculation integrates over its
+possible dates analytically, including when several endpoints compete.
+With two pending intermediates and only one endpoint, the calculation
+accounts for each possible order under {cmd:closeon()}. For example,
+dispatch first can rule out an invitation while leaving cancellation
+possible. If invitation comes first, cancellation can precede or follow
+dispatch. Without closure, the model also allows invitation after dispatch.
+
+{pstd}
+For {cmd:intervene()}, the command first forces or suppresses the chosen
+event. It then applies the same integration rules to the events still
+open in each arm. The two arms share the pre-intervention posterior.
+The restrictions on {cmd:decompose()} still apply.
+
+{pstd}
+The calculation splits event times where a lag cut meets a fixed rate
+change or horizon. When both intermediates can occur, it integrates over
+the second date analytically and uses error-controlled quadrature over
+the first. Each shift keeps its own clock. Survival sums the paths still
+free of all endpoints. For state probabilities, times and hazards, the
+command integrates the final stage directly once no intermediate can
+occur. The general solver handles other structures using matrix
+exponentials or adaptive quadrature. Standard errors include uncertainty
+in the fitted rates and the landmark frailty weights.
 
 {pstd}
 Long forecasts report completed eligible spells for the current group and
@@ -541,6 +554,18 @@ and conditions on events recorded at the landmark. The paired comparison
 requires accounts eligible for invitation immediately before the landmark.
 Specify a common risk set if comparing the natural course and the two policies,
 and account for events tied with the landmark.
+
+{pstd}
+To predict dispatch before cancellation, treat cancellation as a competing
+endpoint. An invitation can still occur while the account awaits dispatch.
+
+{phang2}{cmd:. toehazmargins, outcome(1) competing(2) landmark(2) horizons(3 8) per(100)}{p_end}
+
+{pstd}
+At eight months, the model predicts 44.787 dispatches per 100 accounts
+among the 1,893 open accounts awaiting dispatch at month two. Add
+{cmd:statistic(survival)} to estimate how many per 100 remain open and
+undispatched. An invitation alone does not remove an account from that group.
 
 {title:Account activation example}
 

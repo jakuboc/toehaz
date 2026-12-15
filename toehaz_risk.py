@@ -164,6 +164,25 @@ def cumulative_risk(b, inputs, layout, survival=False):
     return jnp.einsum("nt,nth->nh", mixed, horizon_mask)
 
 
+def _compact_edges(edges):
+    """Remove zero-width intervals without compiling each distinct width."""
+    width = edges.shape[1] - 1
+    if width <= 16 or not len(edges):
+        return edges
+    positive = edges[:, 1:] > edges[:, :-1]
+    sizes = positive.sum(axis=1)
+    used = int(sizes.max())
+    # Use multiples of 16 for common grids and coarser bins for long
+    # calendars. Preserve at least one slot for an all-zero landmark.
+    step = 1 << max(4, (used - 1).bit_length() - 2)
+    slots = max(1, (used + step - 1) // step) * step
+    if slots >= width:
+        return edges
+    compact = np.broadcast_to(edges[:, -1:], (len(edges), slots + 1)).copy()
+    compact[np.arange(slots + 1) < sizes[:, None]] = edges[:, :-1][positive]
+    return compact
+
+
 class RiskDesign:
     def __init__(self, local, column):
         self.other_spells = None
@@ -755,6 +774,7 @@ class RiskDesign:
                 blocks.append((s, lag, values, e))
             groups.append((base, blocks))
         edges = np.sort(np.clip(np.hstack(edges), 0, terminal[:, -1:]), axis=1)
+        edges = _compact_edges(edges)
         t = edges[:, :-1]
         dt = np.diff(edges, axis=1)
         index = []
@@ -826,7 +846,9 @@ class OtherSpells:
         )
 
 
-def attach_history(model, rows, person, origins, read, spec=None):
+def attach_history(
+    model, rows, person, origins, read, spec=None, *, preload=None
+):
     """Build other-spell histories as observed at each absolute landmark."""
     order = np.argsort(person, kind="stable")
     people = person[order]
@@ -874,23 +896,36 @@ def attach_history(model, rows, person, origins, read, spec=None):
     valid = model.local("validhistory")
     if valid and not np.all(read(valid, spells) == 1):
         raise ValueError("A related spell has incomplete baseline covariates.")
-    history = RiskDesign(
-        lambda key: options.get(key, model.local(key)),
-        lambda name: read(name, spells) if name else np.asarray(landmarks),
+    original = dict(
+        zip(model.local("atvar").split(), model.local("originals").split())
     )
+
+    fitted = model.local
+
+    def local(key):
+        return options[key] if key in options else fitted(key)
+
+    # Other spells use the observed design, including the original values
+    # of any covariates changed to construct the target spell's profile.
+    columns = preload(local, spells, original) if preload else {}
+
+    def observed(name):
+        if not name:
+            return np.asarray(landmarks)
+        if name in columns:
+            return columns[name]
+        return read(name, spells)
+
+    history = RiskDesign(local, observed)
     if len(history.keep) != len(spells):
         raise ValueError(
             "Incomplete covariates or endpoints in a related spell."
         )
     if spec is not None:
-        original = dict(
-            zip(model.local("atvar").split(), model.local("originals").split())
-        )
         validate_design(
-            spec,
-            lambda name: read(original.get(name, name), spells),
-            len(spells),
+            spec, lambda name: observed(original.get(name, name)), len(spells)
         )
+    columns.clear()
     model.other_spells = OtherSpells(np.asarray(parents), history)
 
 
@@ -1066,6 +1101,41 @@ def _split_derivatives(beta, batch, prob, slope, layout, baseline):
     return np.stack((now, defer, now - defer), axis=2).reshape(-1, len(beta))
 
 
+def _read_columns(get, names, rows, limit=2**18):
+    """Bound the temporary Stata lists while sharing row validation."""
+    names = list(dict.fromkeys(names))
+    result = {name: np.empty(len(rows)) for name in names}
+    # Separate vectors let the forecast release design inputs after it
+    # builds X, even when it still retains the landmark or trigger dates.
+    for j in range(0, len(names), limit):
+        block = names[j : j + limit]
+        chunk = max(1, limit // len(block))
+        for i in range(0, len(rows), chunk):
+            take = slice(i, i + chunk)
+            obs = rows[take].tolist()
+            data = np.asarray(get(block, obs=obs, missingval=np.nan), float)
+            for name, values in zip(block, data.reshape(len(obs), -1).T):
+                result[name][take] = values
+    return result
+
+
+def _forecast_names(local, original):
+    """Numeric Stata variables needed for this set of forecast rows."""
+    names = [local("start"), local("origin")]
+    for item in ("times", "failures", "design"):
+        names.extend(local(item).split())
+    names.extend(original.get(v, v) for v in local("covars").split())
+    for j in range(1, int(local("k")) + 1):
+        names.append(local(f"entryactive{j}"))
+        names.extend(local(f"shiftstops{j}").split())
+        names.extend(
+            token
+            for token in local(f"shift{j}").split()
+            if token not in ("other", "none") and not token.startswith("@")
+        )
+    return [v for v in names if v and v not in (".", ".omit")]
+
+
 def run():
     from sfi import Data, Macro, Matrix, Scalar, SFIToolkit
 
@@ -1073,22 +1143,41 @@ def run():
     rows = np.flatnonzero(np.asarray(Data.get(loc("touse"))).ravel())
 
     def read(name, observations):
-        return np.asarray(
-            Data.get(name, obs=observations.tolist(), missingval=np.nan), float
-        ).ravel()
+        return _read_columns(Data.get, [name], observations)[name]
+
+    def preload(local, ids, original):
+        return _read_columns(Data.get, _forecast_names(local, original), ids)
+
+    columns = preload(loc, rows, {})
+
+    def column(name):
+        # Ties may use rank variables needed only for a realized tie.
+        if name in columns:
+            return columns[name]
+        return read(name, rows)
 
     b = np.array(Matrix.get(loc("b")))[0]
-    model = RiskDesign(loc, lambda name: read(name, rows))
+    model = RiskDesign(loc, column)
     spec = json.loads(Scalar.getString(loc("check")))
-    target = rows[model.keep]
-    validate_design(spec, lambda name: read(name, target), len(target))
+    validate_design(
+        spec, lambda name: column(name)[model.keep], len(model.keep)
+    )
+    columns.clear()
     if loc("person") and len(model.grid) > 1:
 
         def full(name):
             return np.asarray(Data.get(name, missingval=np.nan)).ravel()
 
         origins = full(loc("origin")) if loc("origin") else None
-        attach_history(model, rows, full(loc("person")), origins, read, spec)
+        attach_history(
+            model,
+            rows,
+            full(loc("person")),
+            origins,
+            read,
+            spec,
+            preload=preload,
+        )
 
     scale = float(loc("per"))
     n = len(model.keep)

@@ -8,13 +8,13 @@
 - **Discrete unobserved heterogeneity.** James Heckman and Burton Singer (1984), “A Method for Minimizing the Impact of Distributional Assumptions in Econometric Models for Duration Data,” *Econometrica* 52(2), 271–320. `toehaz` uses two support values per hazard and estimates the mixing probabilities. [DOI](https://doi.org/10.2307/1911491)
 - **Rotterdam replication.** Bas van der Klaauw and Jan C. van Ours (2013), “Carrot and Stick: How Re-Employment Bonuses and Benefit Sanctions Affect Exit Rates from Welfare,” *Journal of Applied Econometrics* 28(2), 275–296. [DOI](https://doi.org/10.1002/jae.1265)
 
-The technical companion derives the likelihood, works through a subject’s exposure intervals, and explains estimation, intervention forecasts and inference. [Read the PDF](docs/toehaz-companion.pdf) · [LaTeX source](docs/toehaz-companion.tex)
+The technical companion derives the likelihood, works through a subject’s exposure intervals, and explains estimation, ordinary forecasts, paired interventions and inference. [Read the PDF](docs/toehaz-companion.pdf) · [LaTeX source](docs/toehaz-companion.tex)
 
 The package also includes **`toehazselect`**. It searches for the occupied cells of a joint frailty distribution and passes the selected cells to `toehaz` for estimation. [Five-type example](#selecting-the-frailty-distribution) · [Selector companion (PDF)](docs/toehazselect-companion.pdf) · [LaTeX source](docs/toehazselect-companion.tex)
 
 Use `predict` for individual spells and `toehazmargins` for standardized risks, contrasts, and standard errors. Both commands integrate over the fitted frailty distribution. [Rotterdam prediction example](#predicting-first-sanctions-in-rotterdam)
 
-**New in 0.8.2.** `toehazmargins, intervene()` now calculates risks faster when only the target and competing endpoints remain, or when one intermediate event can occur before the target and there are no competing endpoints. Existing calls and saved fits work unchanged. Add `decompose()` to [report risks before and after an intermediate event](#event-timing-and-overlapping-shifts) in one call.
+**New in 0.8.3.** `predict` and `toehazmargins` now calculate risks faster with one pending intermediate event, even when endpoints compete, or with two pending intermediate events and a single endpoint. For example, an account awaiting an invitation can receive one later, unless dispatch happens first. The [worked example](#event-timing-and-overlapping-shifts) shows how the forecast accounts for both possibilities. The improvements also cover paired interventions, survival, state probabilities, time in each state and marginal hazards. Existing calls and saved fits work unchanged.
 
 ## Install
 
@@ -25,11 +25,12 @@ net install mlad, from("https://raw.githubusercontent.com/jakuboc/mlad/main") re
 net install toehaz, from("https://raw.githubusercontent.com/jakuboc/toehaz/main") replace
 which mlad_ll
 which toehaz
+which toehazmargins
 ```
 
-Check that `which` reports `mlad` 1.3.4 or later and `toehaz` 0.8.2 or later. If `mlad` 1.3.4 is already installed, you only need to update `toehaz`.
+Check that `which` reports `mlad` 1.3.4 or later and `toehaz` 0.8.3 or later. If `mlad` 1.3.4 is already installed, you only need to update `toehaz`.
 
-For offline installation, extract the [mlad 1.3.4 ZIP](https://github.com/jakuboc/mlad/archive/refs/tags/v1.3.4.zip) and the [toehaz 0.8.2 ZIP](https://github.com/jakuboc/toehaz/archive/refs/tags/v0.8.2.zip). In each `net install` command, replace the URL with the local directory containing the corresponding `.pkg` file.
+For offline installation, extract the [mlad 1.3.4 ZIP](https://github.com/jakuboc/mlad/archive/refs/tags/v1.3.4.zip) and the [toehaz 0.8.3 ZIP](https://github.com/jakuboc/toehaz/archive/refs/tags/v0.8.3.zip). In each `net install` command, replace the URL with the local directory containing the corresponding `.pkg` file.
 
 ## Rotterdam welfare spells
 
@@ -101,6 +102,16 @@ For a natural-course prediction, use the same closure rule and let invitations a
 predict double p_cancel, outcome(2) closeon(3=1) landmark(2) horizon(8)
 toehazmargins, outcome(2) closeon(3=1) landmark(2) horizons(3 8) per(100)
 ```
+
+To predict dispatch before cancellation, run the following command on the same fit.
+
+```stata
+toehazmargins, outcome(1) competing(2) landmark(2) horizons(3 8) per(100)
+```
+
+The two forecasts have different starting groups. Over eight months the model predicts 21.253 cancellations per 100 open accounts and 44.787 dispatches per 100 open accounts still awaiting dispatch. For accounts awaiting an invitation, both forecasts integrate over possible invitation dates. A future dispatch rules out a later invitation. Neither forecast uses the actual future dates.
+
+To allow invitations after dispatch in a model where both orders are possible, omit `closeon(3=1)`. The forecast then integrates over both event orders. Use `statistic(survival)` to ask what fraction of accounts remain free of all declared endpoints. The same fitted clocks and closure rules apply.
 
 Ordinary predictions include events observed at the landmark. The intervention arms share the eligible population and history immediately before the landmark. See `help toehazmargins` for the same-day convention, supported event structures, and paired confidence intervals. [Runnable example](toehaz_intervention_example.do)
 

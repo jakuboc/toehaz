@@ -7,7 +7,7 @@
 
 \title{Timing-of-events models with \texttt{toehaz}}
 \author{}
-\date{Technical companion, version 0.8.2\\14 December 2026}
+\date{Technical companion, version 0.8.3\\15 December 2026}
 
 \begin{document}
 
@@ -1104,9 +1104,10 @@ the time remaining to the forecast horizon. Histories with earlier dispatch gene
 spend longer at those rates.
 
 Fix a frailty type and suppose that the target is the only absorbing
-endpoint. In an intervention arm the chosen event is forced at the
-landmark or suppressed through the horizon. Suppose one intermediate
-event remains stochastic. From the landmark, let $d_0(t)$ be the target rate before that event,
+endpoint and one intermediate event remains possible. This can occur in
+an ordinary forecast or after an intervention forces or suppresses the
+chosen event. From the landmark, let $d_0(t)$ be the target rate before the
+intermediate event,
 $x(t)$ its intermediate-event rate, and $d_1(t\mid s)$ the target rate after
 it occurs at $s$. Define
 \[
@@ -1127,20 +1128,19 @@ exponent $E$ on $[a,b]$, let $z=|E(b)-E(a)|$. Then
  \int_a^b e^{-E(s)}\,ds
   =(b-a)e^{-\min\{E(a),E(b)\}}\,\frac{1-e^{-z}}{z}.
 \]
-At $z=0$ the last factor is one. The implementation uses
-\texttt{expm1} near equality and a series for small post-event cumulative
-target hazards. Differentiating the piece integrals gives the rate
-gradients. The fitted clocks, interactions and stops determine $d_0,x,d_1$.
-Both arms use the common pre-intervention frailty posterior in the
-standardized risk and its derivatives.
+At $z=0$ the last factor is one. A midpoint series handles small $z$.
+For very small $B_h(s)$ a separate expansion avoids subtracting nearly
+equal probabilities. Differentiating these integrals gives the gradients.
+The fitted clocks, interactions and stops determine $d_0,x,d_1$.
+An ordinary forecast uses the frailty posterior through the landmark.
+In a paired forecast both arms use the same pre-intervention posterior.
 
 The direct integral applies even when the horizon ends at or before the
 first lag change. Within a batch, spells with the same timing schedule share
 the interval boundaries and the fitted terms active on each interval.
 The calculation reuses them across types and horizons. It truncates
 $B_h(s)$ separately at each requested $h$ and evaluates rates and
-posterior weights for each spell. More complex paths with reachable lag
-bands use adaptive quadrature.
+posterior weights for each spell.
 
 The calculation also works after
 \texttt{estimates use} with the saved coefficients and covariance matrix.
@@ -1269,6 +1269,98 @@ The paired cancellation-risk difference is therefore
 $S(h;x_{\rm defer})-S(h;x_{\rm now})$, averaged with the common landmark
 weights. It vanishes when the invitation leaves dispatch unchanged, and
 also when dispatch leaves cancellation unchanged.
+
+\subsection*{Ordinary forecasts with uncertain event dates}
+Without \texttt{intervene()}, both commands use the history through
+month 2 in this example. They average over the possible dates of events
+still open for each account.
+
+\paragraph{One intermediate event and competing endpoints.}
+To predict dispatch before cancellation, run
+\begin{verbatim}
+toehazmargins, outcome(1) competing(2) landmark(2) ///
+    horizons(3 8) per(100)
+\end{verbatim}
+Among 1,893 accounts awaiting dispatch and still open at month 2, the
+model predicts 44.787 dispatches per 100 over the next eight months.
+An invitation can change both rates. If it is still pending, dispatch
+can occur before the invitation or after it. Cancellation ends both
+possibilities.
+
+For each type, add competing rates to the integrand defining $A(s)$
+in the one-event formula. After invitation at $s$, split time at all
+rate changes through $h$. In interval $\ell$, let $r_\ell$ be the target
+rate, $q_\ell$ the total endpoint rate, and $B_\ell(s)$ the cumulative
+endpoint hazard since $s$ through that interval, with $B_0(s)=0$. Replace
+$1-e^{-B_h(s)}$ by the conditional target probability
+\[
+ G(s,h)=\sum_{\ell:q_\ell>0}\frac{r_\ell}{q_\ell}
+ \left[e^{-B_{\ell-1}(s)}-e^{-B_\ell(s)}\right].
+\]
+Split invitation times at fixed cuts and wherever a lag boundary
+crosses a fixed cut or $h$. On each piece rate shares are constant and
+cumulative hazards are affine in $s$, so integration is exact.
+
+\paragraph{Two intermediate events with one-way closure.}
+For all cancellations, the earlier \texttt{outcome(2) closeon(3=1)}
+call predicts 21.253 cancellations per 100 among 2,269 open accounts
+over eight months. While cancellation, dispatch and invitation are all
+possible, let $d,x,i$ be their respective rates and $S_0(s)$ the chance
+of reaching $s$ with none yet observed. Then
+\[
+ F(h)=\int_0^h S_0(s)\{d(s)+x(s)G_X(s,h)+i(s)G_I(s,h)\}\,ds ,
+\]
+where $G_X$ and $G_I$ are cancellation probabilities by $h$ given
+dispatch first or invitation first at $s$. Cancellation first counts
+immediately. Dispatch first rules out an invitation but leaves
+cancellation possible. Both contributions are integrated analytically.
+
+If invitation comes first at $s$, cancellation may precede dispatch
+or follow it. For each $s$, the command computes $G_I(s,h)$ by integrating
+exactly over possible dispatch times $u\ge s$. Each lag runs from its own
+event. The command splits the range of $s$ wherever the order of the
+resulting boundaries changes. Only the integral over invitation times
+uses Gauss--Legendre quadrature. A bound on the relative integration
+error for each positive term guides the number of nodes on each piece.
+The rule subdivides further when cumulative hazards change steeply.
+The same integration weights enter the analytical derivatives.
+
+If dispatch leaves invitation possible, compute the dispatch-first
+branch in the same way, reversing the event order. If the two events are
+mutually exclusive, both branches reduce to one-event integrals. In each case
+the formula counts cancellation before either event exactly once.
+For a paired contrast, apply these rules separately after forcing or
+suppressing the chosen event. Any closure it induces applies immediately
+in the corresponding arm. Both arms use the same pre-intervention
+frailty weights.
+
+\paragraph{Survival and remaining time.}
+To predict the probability that the account stays open, sum the
+probabilities of paths without cancellation. With two possible
+intermediate events this gives
+\[
+ S(h)=S_0(h)+\int_0^h S_0(s)\{x(s)S_X(s,h)+i(s)S_I(s,h)\}\,ds .
+\]
+Here $S_X$ and $S_I$ give the probability of staying open through $h$
+conditional on the first dispatch or invitation at $s$ and no earlier
+event. They include any allowed later transition. With one intermediate
+and competing endpoints, staying event-free requires avoiding every
+endpoint. Computing the surviving paths directly retains precision when
+nearly everyone experiences an endpoint.
+
+Once only endpoints can occur, take an interval of length $\Delta$ and
+total endpoint rate $q$. Each unit of probability still at risk contributes
+$\Delta\phi(q\Delta)$ expected time in that state, using the function
+defined above. The remaining $\Delta[1-\phi(q\Delta)]$ splits among
+newly occupied terminal states in proportion to the endpoint rates.
+At $q=0$ the whole interval is spent in the starting state. Probability
+already in a terminal state contributes the full interval there.
+These updates also give the surviving probability and endpoint density
+needed for a marginal hazard.
+
+For more complex event histories the general solver uses matrix
+exponentials on constant-rate intervals and adaptive quadrature when
+future lag bands require event times.
 
 \subsection*{Prediction statistics}
 \texttt{predict} gives a spell-level result at one \texttt{horizon()}.
