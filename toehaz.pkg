@@ -26,6 +26,7 @@ f toehaz_future.py
 f toehaz_policy.py
 f toehaz_competing.py
 f toehaz_ordered.py
+f toehaz_panels.py
 f toehaz_future_example.do
 f toehazmargins.ado
 f toehazmargins.sthlp

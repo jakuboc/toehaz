@@ -1,6 +1,7 @@
 """Finite-state and event-time integration for landmark predictions."""
 
 import re
+from math import factorial
 
 import numpy as np
 from scipy.integrate import quad_vec
@@ -486,6 +487,18 @@ class Projection:
         return result[0], result[1:]
 
 
+def _midpoint(x):
+    """Even and odd parts of the two weights for |x| <= 1/4."""
+    u = x * x
+    even = 1 / 362880 + u / 39916800
+    even = 1 / 120 + u * (1 / 5040 + u * even)
+    even = 1 + u * (1 / 6 + u * even)
+    odd = 1 / 3991680 + u / 518918400
+    odd = 1 / 840 + u * (1 / 45360 + u * odd)
+    odd = x * (1 / 3 + u * (1 / 30 + u * odd))
+    return even, odd
+
+
 def _exp_weights(cumulative):
     """Integrate exp(-linear hazard) against both unit-interval bases."""
     a, b = cumulative[..., :-1], cumulative[..., 1:]
@@ -496,13 +509,7 @@ def _exp_weights(cumulative):
     # At |x| <= 1/4 both omitted tails are below 1e-17. This also covers
     # equal rates without division and handles both directions at once.
     x = np.where(wide, 0.0, half)
-    u = x * x
-    even = 1 / 362880 + u / 39916800
-    even = 1 / 120 + u * (1 / 5040 + u * even)
-    even = 1 + u * (1 / 6 + u * even)
-    odd = 1 / 3991680 + u / 518918400
-    odd = 1 / 840 + u * (1 / 45360 + u * odd)
-    odd = x * (1 / 3 + u * (1 / 30 + u * odd))
+    even, odd = _midpoint(x)
     scale = 0.5 * np.exp(-0.5 * a - 0.5 * b)
     left = scale * (even + odd)
     right = scale * (even - odd)
@@ -519,22 +526,31 @@ def _exp_weights(cumulative):
     return left, right
 
 
+_M4 = tuple(1 / ((k + 5) * factorial(k)) for k in range(13, -1, -1))
+
+
 def _exp_moments(z):
     """Moments M_k = integral t^k exp(-zt) dt on [0,1] for z >= 0."""
-    # One hypergeometric function gives M_4. Integration by parts in
-    # descending order involves only sums, including in the limit z = 0.
-    # For large z, M_4 may underflow while M_0 is still representable.
-    # Beyond 64 the relative error of replacing the upper limit by
-    # infinity is below 1.3e-22 for all five moments.
+    # For z <= 0.5 the first omitted M_4 term has magnitude at most
+    # 0.5^14 / (19 * 14!) < 4e-17. Use the same downward recurrence
+    # with a hypergeometric M_4 for larger increments.
     large = z > 64
     has_large = large.any()
     x = np.minimum(z, 64) if has_large else z
     tail = np.exp(-x)
-    m4 = hyp1f1(5.0, 6.0, -x) / 5
+    u = np.minimum(x, 0.5)
+    m4 = _M4[0]
+    for coefficient in _M4[1:]:
+        m4 = coefficient - u * m4
+    wide = x > 0.5
+    if wide.any():
+        m4[wide] = hyp1f1(5.0, 6.0, -x[wide]) / 5
     m3 = (tail + x * m4) / 4
     m2 = (tail + x * m3) / 3
     m1 = (tail + x * m2) / 2
     m0 = tail + x * m1
+    # Beyond 64 the relative error of replacing the upper limit by
+    # infinity is below 1.3e-22 for all five moments.
     if has_large:
         inverse = 1 / z[large]
         m0[large] = inverse
@@ -549,17 +565,21 @@ def _rare_weights(start, stop, initial, final):
     """Integrate a rare target's incidence without subtracting survivals."""
     # The cubic expansion of 1-exp(-H) has relative error < 5e-17
     # for 0 <= H < 1e-5. The pre-event cumulative hazard is nondecreasing.
-    m0, m1, m2, m3, m4 = _exp_moments(stop - start)
-    change = final - initial
+    moments = _exp_moments(stop - start)
+    left, right = _rare_polynomial(initial, final - initial, moments)
+    scale = np.exp(-start)
+    return scale * left, scale * right
+
+
+def _rare_polynomial(initial, change, moments):
+    """Cubic incidence integrated against the two endpoint bases."""
+    m0, m1, m2, m3, m4 = moments
     p0 = initial * (1 - initial / 2 + initial * initial / 6)
     p1 = change * (1 - initial + initial * initial / 2)
     p2 = -change * change * (1 - initial) / 2
     p3 = change * change * change / 6
-    scale = np.exp(-start)
-    left = scale * (
-        p0 * (m0 - m1) + p1 * (m1 - m2) + p2 * (m2 - m3) + p3 * (m3 - m4)
-    )
-    right = scale * (p0 * m1 + p1 * m2 + p2 * m3 + p3 * m4)
+    left = p0 * (m0 - m1) + p1 * (m1 - m2) + p2 * (m2 - m3) + p3 * (m3 - m4)
+    right = p0 * m1 + p1 * m2 + p2 * m3 + p3 * m4
     return left, right
 
 

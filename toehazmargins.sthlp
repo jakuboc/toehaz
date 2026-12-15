@@ -179,6 +179,8 @@ Ordinary risk and survival forecasts include events recorded at the
 landmark. A pending event can still occur later under its fitted hazard.
 With one pending intermediate, the calculation integrates over its
 possible dates analytically, including when several endpoints compete.
+For competing risks, it skips empty intervals and processes only the
+intervals that can contribute by each horizon.
 With two pending intermediates and only one endpoint, the calculation
 accounts for each possible order under {cmd:closeon()}. For example,
 dispatch first can rule out an invitation while leaving cancellation
@@ -201,6 +203,17 @@ command integrates the final stage directly once no intermediate can
 occur. The general solver handles other structures using matrix
 exponentials or adaptive quadrature. Standard errors include uncertainty
 in the fitted rates and the landmark frailty weights.
+
+{pstd}
+For a risk curve, put all horizons in one {cmd:horizons()} list. On larger
+samples with two pending intermediates and one endpoint, the command can
+automatically use JAX on the CPU to calculate ordinary risks and their
+derivatives together. The first call may take longer while JAX compiles
+the calculations. Later calls in the same session can reuse that code.
+For very small risks after the second event, the command calculates
+incidence directly to avoid subtracting nearly equal probabilities.
+If an interval fails the accuracy check, the command splits it further
+or uses the standard integration routine. No extra option is needed.
 
 {pstd}
 Long forecasts report completed eligible spells for the current group and

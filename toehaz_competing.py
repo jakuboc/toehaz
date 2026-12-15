@@ -3,7 +3,14 @@
 import numpy as np
 
 from toehaz_future import _exp_moments, _exp_weights
-from toehaz_policy import _jump_grid, _lags, _later, _Rate, _schedule
+from toehaz_policy import (
+    _jump_grid,
+    _lags,
+    _later,
+    _Rate,
+    _schedule,
+    _score_maps,
+)
 
 
 def _segments(edges, jumps, lags):
@@ -74,34 +81,64 @@ def _fold(index, size, cells):
     return collect
 
 
+def _active_segments(edges, jumps, lags, schedule, panel):
+    """Align the nonempty post-jump segments on each active panel."""
+    index, widths = _segments(edges, jumps, lags)
+    # Pack the remaining segments before expanding over frailty types.
+    # An affine width is zero on the whole panel only if both ends vanish.
+    w0 = widths[schedule, panel]
+    w1 = widths[schedule, panel + 1]
+    positive = (w0 > 0) | (w1 > 0)
+    count = positive.sum(axis=1)
+    keep = np.arange(count.max()) < count[:, None]
+    span = np.zeros((*keep.shape, 2))
+    span[..., 0][keep] = w0[positive]
+    span[..., 1][keep] = w1[positive]
+    segment = np.zeros(keep.shape, dtype=np.intp)
+    segment[keep] = index[schedule, panel][positive]
+    end = edges[schedule[:, None], segment // len(lags) + 1]
+    return segment, span, np.where(keep, end, np.inf)
+
+
 def _post_jump(
     edges, jumps, lags, rows, total, share, cumulative, mass, horizons, scores
 ):
     """Accumulate each post-jump competing-risk recursion over jump time."""
     n, cells, panels = mass.shape
-    index, widths = _segments(edges, jumps, lags)
-    index = index[rows]
-    size = total.shape[-1]
-    row, cell = np.ogrid[:n, :cells]
+    after = np.zeros((n, cells, panels, len(horizons)))
+    own = np.zeros_like(after) if scores is not None else None
+    spell, panel = np.nonzero(np.diff(jumps[rows], axis=1) > 0)
+    if not len(spell):
+        return after, own
+
+    # Every horizon is a jump knot. Sort once so only the prefix of
+    # panels ending by a given horizon can contribute to that forecast.
+    order = np.argsort(jumps[rows[spell], panel + 1])
+    spell, panel = spell[order], panel[order]
+    schedule = rows[spell]
+    jump_end = jumps[schedule, panel + 1]
+
+    segment, span, end = _active_segments(edges, jumps, lags, schedule, panel)
+    cell = spell[:, None] * cells + np.arange(cells)
+    bins = cell[..., None] * total.shape[-1] + segment[:, None]
 
     def gather(values):
-        return values[
-            row[..., None, None], cell[..., None, None], index[:, None]
-        ]
+        return values.ravel()[bins]
+
+    exposure = gather(total)[..., None] * span[:, None]
+    z = np.empty((len(spell), cells, segment.shape[1] + 1, 2))
+    np.cumsum(exposure, axis=-2, out=z[..., 1:, :])
+    for side in range(2):
+        initial = cumulative[spell, :, panel + side]
+        z[..., 0, side] = initial
+        z[..., 1:, side] += initial[..., None]
+    mass = mass[spell, :, panel]
 
     # After an intermediate at s, let B_m(s) be cumulative exposure to
     # all endpoints by the end of segment m. Add the pre-jump exposure
     # A(s). Both functions are affine on this panel. The probability of
     # reaching the target in m is its rate share times the difference of
     # the two survivals exp(-A-B_{m-1}) and exp(-A-B_m).
-    exposure = gather(total)[..., None] * np.stack(
-        (widths[rows, None, :-1], widths[rows, None, 1:]), axis=-1
-    )
-    a = np.stack((cumulative[..., :-1], cumulative[..., 1:]), axis=-1)
-    z = np.empty((*exposure.shape[:-2], exposure.shape[-2] + 1, 2))
-    z[..., 0, :] = a
-    np.cumsum(exposure, axis=-2, out=z[..., 1:, :])
-    z[..., 1:, :] += a[..., None, :]
     w_left, w_right = _exp_weights(z)
     w_left = w_left[..., 0]
     w_right = w_right[..., 0]
@@ -121,24 +158,31 @@ def _post_jump(
         direct = (left + right) * gather(sum(share[1:]))
         direct += factor * endpoint * fraction
         cross = curvature * factor
-        collect = _fold(index, size, cells)
 
-    end = edges[rows[:, None, None], index // len(lags) + 1]
-    after = np.empty((n, cells, panels, len(horizons)))
-    own = np.empty_like(after) if scores is not None else None
     for k, horizon in enumerate(horizons):
-        use = end[:, None] <= horizon
-        hit_l, hit_r = left * use, right * use
-        after[..., k] = (hit_l + hit_r).sum(axis=-1)
+        m = np.searchsorted(jump_end, horizon, side="right")
+        if not m:
+            continue
+        included = end[:m] <= horizon
+        stop = included.sum(axis=1).max()
+        use = included[:, None, :stop]
+        active = np.s_[:m, :, :stop]
+        hit_l, hit_r = left[active] * use, right[active] * use
+        after[spell[:m], :, panel[:m], k] = (hit_l + hit_r).sum(axis=-1)
         if scores is None:
             continue
-        own[..., k] = hit_r.sum(axis=-1)
+        own[spell[:m], :, panel[:m], k] = hit_r.sum(axis=-1)
         # Each post-jump rate affects the current segment's incidence
         # and lowers survival into every strictly later segment.
-        loss = exposure[..., 0] * _later(hit_l)
-        loss += exposure[..., 1] * _later(hit_r)
-        scores[0, k] += collect(direct * use - fraction * loss)
-        scores[1, k] += collect(cross * use - loss)
+        loss = exposure[active][..., 0] * _later(hit_l)
+        loss += exposure[active][..., 1] * _later(hit_r)
+        where = bins[active].ravel()
+        target = direct[active] * use - fraction[active] * loss
+        other = cross[active] * use - loss
+        for j, score in enumerate((target, other)):
+            scores[j, k] += np.bincount(
+                where, score.ravel(), minlength=total.size
+            ).reshape(total.shape)
     return after, own
 
 
@@ -183,10 +227,10 @@ def competing_event(model, ids, lp, horizons, gradient, event, force=False):
     risk = np.empty((n, cells, len(horizons)))
     jac = np.zeros((*risk.shape, p)) if gradient else None
 
-    # Bound temporary storage even for dense custom calendars. The post
-    # recursion shares both endpoint weights across all requested horizons.
+    # Short tiles group nearby jump times so fewer post-jump segments
+    # need padding. Both endpoint weights are shared across horizons.
     panel_count = width.shape[-1]
-    tile = max(1, (128 * 1024) // (n * cells * (f + len(lags))))
+    tile = max(1, (48 * 1024) // (n * cells * (f + len(lags))))
     via = np.empty((n, cells, panel_count, len(horizons)))
     at_right = np.empty_like(via) if gradient else None
     # All competing causes have the same derivative with respect to the
@@ -213,6 +257,8 @@ def competing_event(model, ids, lp, horizons, gradient, event, force=False):
             at_right[..., span, :] = slopes
 
     if gradient:
+        pre_pull = _score_maps(before, cells, len(horizons))
+        post_pull = _score_maps(after, cells, len(horizons))
         collect = _fold(index, f, cells)
     for k, horizon in enumerate(horizons):
         use = jumps[rows, None, 1:] <= horizon
@@ -220,17 +266,17 @@ def competing_event(model, ids, lp, horizons, gradient, event, force=False):
         parts = first + via[..., k]
         risk[..., k] = parts.sum(axis=-1)
         if gradient:
-            jac[..., k, :] = after[0].pull(scores[0, k])
-            for rate, fraction in zip(after[1:], share[1:]):
-                jac[..., k, :] += rate.pull(fraction * scores[1, k])
+            jac[..., k, :] = post_pull[0](scores[0, k])
+            for pull, fraction in zip(post_pull[1:], share[1:]):
+                jac[..., k, :] += pull(fraction * scores[1, k])
             loss = (
                 _later(parts) + exposures[0] * right * use + at_right[..., k]
             )
-            for i, rate in enumerate(before):
+            for i, pull in enumerate(pre_pull):
                 effect = -exposures[i] * loss
                 if i == 0:
                     effect += first
                 elif i == len(causes):
                     effect += via[..., k]
-                jac[..., k, :] += rate.pull(collect(effect))
+                jac[..., k, :] += pull(collect(effect))
     return risk, jac

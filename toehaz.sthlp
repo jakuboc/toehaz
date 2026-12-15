@@ -433,6 +433,12 @@ endpoint, {cmd:decompose()} also reports how much of each risk occurs
 before and after that event.
 
 {pstd}
+For a risk curve, request all horizons in one {help toehazmargins} call.
+The command can share calculations across horizons and report their joint
+covariance. The faster forecasts also work with compatible saved estimates
+without refitting the model.
+
+{pstd}
 Use {help toehazselect} to search over joint frailty
 supports and estimate the selected model with {cmd:toehaz}.
 

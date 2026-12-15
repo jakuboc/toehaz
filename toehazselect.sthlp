@@ -22,6 +22,12 @@ intermediate event and no competing endpoint, add {cmd:decompose()} to
 report the total risk and its parts before and after the event. The joint
 covariance and standard errors condition on the selected support.
 
+{pstd}
+You can restore a compatible saved final fit and request several horizons
+in one {cmd:toehazmargins} call. The command uses the selected support
+and the same forecast routines as after {cmd:toehaz}. There is no need
+to repeat the search.
+
 {title:Syntax}
 
 {p 8 12 2}

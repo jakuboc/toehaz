@@ -42,7 +42,7 @@ def _toehaz_check_runtime():
     modules = (
         "toehaz_derivatives", "toehaz_design", "toehaz_em", "toehaz_em_setup",
         "toehaz_competing", "toehaz_future", "toehaz_ll", "toehaz_ordered",
-        "toehaz_policy", "toehaz_risk",
+        "toehaz_panels", "toehaz_policy", "toehaz_risk",
         "toehaz_search", "toehaz_select_setup", "toehaz_sparse",
         "toehaz_states",
     )

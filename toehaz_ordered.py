@@ -3,9 +3,12 @@
 from functools import lru_cache
 from math import factorial
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 
 from toehaz_future import _exp_weights, _rare_weights
+from toehaz_panels import blocks, endpoint_weights
 from toehaz_policy import (
     _competing,
     _edges,
@@ -14,6 +17,7 @@ from toehaz_policy import (
     _one_event,
     _Rate,
     _schedule,
+    _score_maps,
 )
 
 
@@ -66,7 +70,43 @@ def _rule(slope):
         lo = hi
 
 
-def _moments(exponent, widths):
+@jax.jit
+def _integrate_cells(cells, rule):
+    """All four endpoint moments, with the quadrature axis reduced in XLA."""
+    a0, b0, a1, b1, w0, w1 = cells
+    s, t, q = rule.T[:, :, None]
+    a = s * a0 + t * a1
+    b = s * b0 + t * b1
+    w = q * (s * w0 + t * w1)
+
+    left, right = endpoint_weights(a, b)
+    return jnp.stack(
+        [jnp.sum(u * (w * v), axis=0) for v in (left, right) for u in (s, t)]
+    )
+
+
+def _batched_moments(low, high, widths, slope, count):
+    """Pack distinct panels into a bounded set of compiled shapes."""
+    # Only the actual Gauss nodes have positive weights. Padding
+    # changes the compiled shape, never the rule selected by the bound.
+    rule = list(_rule(slope))
+    order = 6 if len(rule) <= 6 else 9
+    nodes = np.zeros((order, 3))
+    nodes[: len(rule)] = rule
+    size = 1 << max(13, (count - 1).bit_length())
+    cells = np.zeros((6, size))
+    n, c, k = low.shape
+    packed = cells[:, :count].reshape(6, n, c, k - 1)
+    packed[0], packed[1] = low[..., :-1], low[..., 1:]
+    packed[2], packed[3] = high[..., :-1], high[..., 1:]
+    packed[4:] = widths.transpose(1, 0, 2)[:, :, None]
+    out = np.asarray(_integrate_cells(cells, nodes))
+    result = out[:, :count].reshape(2, 2, n, c, k - 1)
+    left, right = np.ascontiguousarray(result.transpose(0, 2, 3, 1, 4))
+    return left, right
+
+
+def _moments(exponent, widths, compiled=True):
     """Integrate both endpoint bases for the first and second jump times.
 
     Arrays have axes (panel, type, first-time endpoint, second-time knot).
@@ -77,6 +117,21 @@ def _moments(exponent, widths):
     slope = np.max(np.abs(high - low))
     if not np.isfinite(slope):
         raise ValueError("Nonfinite cumulative hazard in ordered forecast.")
+    # Two padded orders (6, 9) and four cell counts bound compilation.
+    # Longer and subdivided rules retain the original streaming loop.
+    # Keep subnormal tails in NumPy and avoid transfers to an accelerator.
+    count = low[..., :-1].size
+    if (
+        compiled
+        and 2048 <= count <= 65536
+        and slope <= 24
+        and _error_bound(9, slope) <= 2e-13
+        and np.max(exponent) < 650
+        and jax.config.x64_enabled
+        and not jax.config.jax_disable_jit
+        and jax.default_backend() == "cpu"
+    ):
+        return _batched_moments(low, high, widths, slope, count)
     left = np.zeros_like(low[..., :-1])
     right = np.zeros_like(left)
     later_left = np.zeros_like(left)
@@ -97,33 +152,41 @@ def _moments(exponent, widths):
 
 
 def _rare_incidence(a, post, widths, hit, final):
-    # A rare target needs its own incidence integral. Keep the survivor
-    # weights for the post-jump rate scores. Restrict the series calculation
-    # to the affected intervals and types, using the pre-jump slope bound
-    # even if it is cancelled by an opposite post-jump slope.
-    peak = np.maximum(post[..., 1:], post[..., :-1]).max(axis=2)
+    # Compute rare incidence directly at pre-jump quadrature nodes.
+    # Batch affected cells in contiguous vectors, one per endpoint.
+    # The pre-jump slope can exceed the slope after adding post, so
+    # select this rule independently of the survivor calculation.
+    peak = np.maximum(post[:, :, 0], post[:, :, 1])
+    peak = np.maximum(peak[..., :-1], peak[..., 1:])
     i, c, k = np.nonzero((peak > 0) & (peak < 1e-5))
     if not len(i):
         return
-    knots = k[:, None] + np.arange(2)
-    row, cell = i[:, None], c[:, None]
-    lo = a[row, cell, 0, knots]
-    hi = a[row, cell, 1, knots]
-    h0 = post[row, cell, 0, knots]
-    h1 = post[row, cell, 1, knots]
+    lo = a[i, c, 0, k]
+    hi = a[i, c, 1, k]
+    end_lo = a[i, c, 0, k + 1]
+    end_hi = a[i, c, 1, k + 1]
+    slope = max(np.abs(hi - lo).max(), np.abs(end_hi - end_lo).max())
+    h0 = post[i, c, 0, k]
+    h1 = post[i, c, 1, k]
+    g0 = post[i, c, 0, k + 1]
+    g1 = post[i, c, 1, k + 1]
     w0, w1 = widths[i, :, k].T
     mass = np.zeros((2, len(i)))
     right = np.zeros_like(mass)
-    for start, t, w in _rule(np.max(np.abs(hi - lo))):
-        pre = start * lo + t * hi
-        post_at_node = start * h0 + t * h1
-        weight_l, weight_r = _rare_weights(
-            pre[:, 0], pre[:, 1], post_at_node[:, 0], post_at_node[:, 1]
+    for start, t, w in _rule(slope):
+        left, end = _rare_weights(
+            start * lo + t * hi,
+            start * end_lo + t * end_hi,
+            start * h0 + t * h1,
+            start * g0 + t * g1,
         )
         weight = w * (start * w0 + t * w1)
-        basis = np.stack((start * weight, t * weight))
-        mass += basis * (weight_l + weight_r)
-        right += basis * weight_r
+        total = weight * (left + end)
+        end *= weight
+        mass[0] += start * total
+        mass[1] += t * total
+        right[0] += start * end
+        right[1] += t * end
     hit[i, c, :, k] = mass.T
     final[i, c, :, k] = right.T
 
@@ -166,7 +229,8 @@ def _lengths(grid, lags):
         stop = grid[..., None, 1:]
         if k + 1 < len(lags):
             stop = np.minimum(stop, jump + lags[k + 1])
-        yield np.maximum(0, stop - start)
+        np.subtract(stop, start, out=start)
+        yield np.maximum(0, start, out=start)
 
 
 def _product(left, right):
@@ -228,7 +292,7 @@ class _Ordered:
         ]
         self.lookup = [np.exp(bank.log) for bank in self.bank]
 
-    def _chunks(self):
+    def _chunks(self, batched=False):
         row, k = np.nonzero(np.diff(self.panels, axis=1) > 0)
         # Keep panels with similar start times together. Each horizon
         # then needs only a prefix of the panels and of their inner knots.
@@ -238,13 +302,19 @@ class _Ordered:
         knots = self.fixed.shape[1] + len(self.moving)
         per_panel = knots * (knots * len(self.last_lags) + self.cells * 16)
         chunk = max(1, 2**20 // per_panel)
+        if batched:
+            # Compiled blocks build the quadratic exposures in bounded
+            # tiles. Only the linear-size clock grid is shared here.
+            chunk = min(4096, 2**21 // (self.cells * knots * len(self.lookup)))
         for start in range(0, len(row), chunk):
             sl = slice(start, start + chunk)
             ids = row[sl]
             j = k[sl]
             yield ids, self.panels[ids[:, None], j[:, None] + np.arange(2)]
 
-    def integrate(self, gradient, survival=False):
+    def integrate(
+        self, gradient, survival=False, *, compiled=True, batched=False
+    ):
         n, c, f = self.n, self.cells, self.f
         count = len(self.horizons)
         result = np.zeros((n, c, count))
@@ -255,7 +325,10 @@ class _Ordered:
                 np.zeros((count, *rates.shape)) for rates in self.lookup
             ]
 
-        for rows, s in self._chunks():
+        if batched:
+            nodes, weights = _gauss(9)
+            rule = np.column_stack((1 - nodes, nodes, weights))
+        for rows, s in self._chunks(batched):
             edges = self.edges[rows]
             mid = s.mean(axis=1)
             column = _bands(mid[:, None], edges)
@@ -273,7 +346,6 @@ class _Ordered:
             # of each interval. Widths and cumulative hazards are affine
             # in s and are needed only at its two panel endpoints.
             grid = _inner_grid(self.fixed[rows], self.moving, s)
-            widths = np.diff(grid, axis=2)
             center = grid.mean(axis=1)
             t = (center[:, :-1] + center[:, 1:]) / 2
             fixed_band = _bands(t, edges)
@@ -285,13 +357,64 @@ class _Ordered:
                 rate[r[:, :, None], cell[:, :, None], state[:, None]]
                 for rate in self.lookup
             ]
+            if batched:
+                work = blocks(
+                    self.horizons,
+                    t,
+                    grid,
+                    y,
+                    at,
+                    factor,
+                    self.last_lags,
+                    rule,
+                    gradient,
+                )
+                for h, idx, k, job in work:
+                    sums, scores, bounds = job.result()
+                    slope, peak = bounds
+                    if not (
+                        peak < 650
+                        and slope <= 24
+                        and _error_bound(len(rule), slope) <= 2e-13
+                    ):
+                        # Discard partial scores and use the streaming
+                        # solver with its longer or subdivided rules.
+                        work.close()
+                        return self.integrate(gradient, compiled=compiled)
+                    m = len(idx)
+                    totals = sums[:m]
+                    current = totals.sum(axis=2)
+                    unit = (h * n + rows[idx])[:, None] * c + cell
+                    if not gradient:
+                        result += (
+                            _collect(current, unit, result.size)
+                            .reshape(count, n, c)
+                            .transpose(1, 2, 0)
+                        )
+                        continue
+                    bins = unit * f + column[idx]
+                    density.ravel()[:] += _collect(current, bins, density.size)
+                    elapsed = s[idx] - start[idx, None]
+                    own = (totals * elapsed[:, None]).sum(axis=2)
+                    partial.ravel()[:] += _collect(own, bins, partial.size)
+                    bins = (
+                        unit[..., None] * self.lookup[0].shape[-1]
+                        + state[idx, None, :k]
+                    )
+                    for dest, score in zip(bank_score, scores):
+                        dest.ravel()[:] += _collect(
+                            score[:m, :, :k], bins, dest.size
+                        )
+                continue
+
+            widths = np.diff(grid, axis=2)
             pre = np.empty((len(rows), c, 2, grid.shape[-1]))
             pre[..., 0] = at
             pre[..., 1:] = at[..., None] + np.cumsum(
                 (y[0] + y[1])[:, :, None] * widths[:, None], axis=3
             )
             if not survival:
-                left, right = _moments(pre, widths)
+                left, right = _moments(pre, widths, compiled)
                 mass = left + right
             exposure = list(_lengths(grid, self.last_lags))
             unit = r * c + cell
@@ -316,13 +439,17 @@ class _Ordered:
                 use = included[:, None, :k]
                 w = widths[:m, :, :k]
                 a = pre[:m, :, :, : k + 1]
-                lengths = [x[:m, :, : k + 1, :k] for x in exposure]
-                rates = [x[:m, :, :k] * use for x in y[2:]]
-                post = np.zeros_like(a)
-                for rate, length in zip(rates, lengths):
-                    combined = _product(rate[:, None], length.swapaxes(2, 3))
-                    post += combined.swapaxes(1, 2)
-                alive_l, alive_r = _moments(a + post, w)
+                # A later band cannot contribute if even the first
+                # possible second jump would reach its cut at or after h.
+                earliest = s[:m, 0].min() + self.last_lags
+                reach = max(1, np.searchsorted(earliest, horizon))
+                lengths = [x[:m, :, : k + 1, :k] for x in exposure[:reach]]
+                rates = [x[:m, :, :k] * use for x in y[2 : 2 + reach]]
+                post = _product(rates[0][:, None], lengths[0].swapaxes(2, 3))
+                for rate, length in zip(rates[1:], lengths[1:]):
+                    post += _product(rate[:, None], length.swapaxes(2, 3))
+                post = post.swapaxes(1, 2)
+                alive_l, alive_r = _moments(a + post, w, compiled)
                 d, x = (z[:m, :, :k] for z in y[:2])
                 active = factor[:m, :, None] * use
                 if survival:
@@ -395,18 +522,22 @@ class _Ordered:
 
         if not gradient:
             return result, None
+        if batched:
+            result = density.sum(axis=3).transpose(1, 2, 0)
         jac = np.zeros((*result.shape, self.p))
+        pre_pull = _score_maps(self.initial, c, count)
+        post_pull = _score_maps(self.bank, c, count)
         for j in range(count):
             loss = partial[j] + np.diff(self.edges)[:, None] * _later(
                 density[j]
             )
-            for k, rate in enumerate(self.initial):
+            for k, pull in enumerate(pre_pull):
                 slope = -loss * self.rates[k]
                 if k == 2:
                     slope += density[j]
-                jac[..., j, :] += rate.pull(slope)
-            for rate, score in zip(self.bank, bank_score):
-                jac[..., j, :] += rate.pull(score[j])
+                jac[..., j, :] += pull(slope)
+            for pull, score in zip(post_pull, bank_score):
+                jac[..., j, :] += pull(score[j])
         return result, jac
 
 
@@ -491,7 +622,28 @@ def ordered_events(
             pre=(pre[target], pre[last], pre[first]), post=schedule.post[span]
         )
         branch = _Ordered(path, lp, horizons, u, v)
-        results.append(branch.integrate(gradient, survival))
+        # On short rosters compiling several shapes can cost more than
+        # the forecast. Count the whole roster, not just this batch.
+        compiled = len(model.pending) >= 128
+        # Limit the family of compiled shapes and amortize compilation
+        # on long rosters. More complex grids use the streaming solver.
+        batched = (
+            not survival
+            and len(model.pending) >= 512
+            and 2 <= len(horizons) <= 32
+            and branch.n >= 16
+            and branch.cells <= 8
+            and len(v) <= 4
+            and branch.fixed.shape[1] + len(branch.moving) <= 33
+            and jax.config.x64_enabled
+            and not jax.config.jax_disable_jit
+            and jax.default_backend() == "cpu"
+        )
+        results.append(
+            branch.integrate(
+                gradient, survival, compiled=compiled, batched=batched
+            )
+        )
 
     risk, slope = results[0]
     for extra, derivative in results[1:]:

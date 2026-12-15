@@ -1299,7 +1299,10 @@ $1-e^{-B_h(s)}$ by the conditional target probability
 \]
 Split invitation times at fixed cuts and wherever a lag boundary
 crosses a fixed cut or $h$. On each piece rate shares are constant and
-cumulative hazards are affine in $s$, so integration is exact.
+cumulative hazards are affine in $s$, so integration is exact. The
+command skips intervals of zero length at both ends of a piece before
+evaluating rates for each type. An interval that opens up as $s$ varies
+still contributes.
 
 \paragraph{Two intermediate events with one-way closure.}
 For all cancellations, the earlier \texttt{outcome(2) closeon(3=1)}
@@ -1333,6 +1336,47 @@ For a paired contrast, apply these rules separately after forcing or
 suppressing the chosen event. Any closure it induces applies immediately
 in the corresponding arm. Both arms use the same pre-intervention
 frailty weights.
+
+\paragraph{Calculating several horizons together.}
+With \texttt{horizons(3 8)}, both forecasts start at month 2. An
+invitation one month later can affect both risks. One arriving four
+months later can affect only the eight-month risk. In either case,
+the invitation clock keeps running after dispatch.
+
+On larger samples, JAX can compile the calculation of risks and their
+derivatives together on the CPU. The first call includes compilation
+time. The command groups intervals with similar numbers of rate changes
+and processes only those reachable by the requested horizon. It can
+reuse compiled code in the same session, including after restoring a
+saved fit.
+
+To see what is shared, let $z\in[0,1]$ locate the invitation time $s$
+within one piece of width $w$. Let $y\in[0,1]$ locate a possible
+dispatch time $u$ within an interval of width $\Delta(z)$ after $s$.
+Let $A$ sum the integrated rates of all three events up to $s$ and
+those of dispatch and cancellation from $s$ to $u$. Let $B$ be the
+cumulative cancellation hazard from dispatch to $h$.
+With $b_0(t)=1-t$ and $b_1(t)=t$, the four weights for $p,q\in\{0,1\}$
+are
+\[
+ M_{pq}(C)=w\int_0^1\!\!\int_0^1
+ b_p(z)b_q(y)\,\Delta(z)\exp\{-C(z,y)\}\,dy\,dz .
+\]
+Summing the four weights removes the two interpolation factors.
+Multiplying the sum for $C=A$ by the invitation and dispatch rates
+gives the probability of reaching dispatch on this piece. Using $A+B$
+also requires the account to stay open through $h$. The individual
+weights carry the derivatives of the hazards at the interval endpoints.
+
+When $B<10^{-5}$ throughout the interval, the command integrates
+$e^{-A}(B-B^2/2+B^3/6)$ directly for cancellation after dispatch.
+This avoids losing precision in a difference of two nearly equal
+probabilities. The compiled calculation integrates over $y$
+analytically and uses nine Gauss nodes in $z$. It checks the changes
+in both $A$ and $A+B$ against a relative error bound of
+$2\times10^{-13}$ for each positive exponential integral. If needed,
+it subdivides the piece or repeats the calculation with the more
+flexible integration rule described above.
 
 \paragraph{Survival and remaining time.}
 To predict the probability that the account stays open, sum the
@@ -1466,7 +1510,6 @@ and limits. Paired interventions report cumulative risks and their difference
 jointly. They take \texttt{at()} and \texttt{over()} while reserving the
 components and contrast for the two policies.
 
-\clearpage
 \subsection*{First sanctions in Rotterdam}
 After the men's baseline fit, run
 \begin{verbatim}
@@ -1488,6 +1531,7 @@ for the target spell, keeping the covariates of related spells observed.
 At each horizon the reported contrast subtracts the mean for men under 25
 from the mean for men aged 25--34, weighting eligible spells equally.
 
+\clearpage
 \begin{thebibliography}{9}
 
 \bibitem{abbring}

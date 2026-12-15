@@ -465,10 +465,20 @@ toehazmargins, outcome(2) intervene(3) closeon(3=1) ///
         landmark(2) horizons(3 8) per(100)
 \end{verbatim}
 \endgroup
-The first two predictions let invitations occur naturally while eligible
-and include events recorded at month 2 in the landmark history.
+The first two predictions include events recorded at month 2 in the
+landmark history. For accounts still awaiting an invitation they average
+over its possible dates while eligible.
 \texttt{closeon(3=1)} applies on each future path as soon as dispatch
-occurs. The last call selects the 1,588 accounts still open, undispatched
+occurs. Requesting both horizons together lets \texttt{toehazmargins}
+reuse each account's posterior over the selected types. For larger
+samples it can use JAX on the CPU to integrate over invitation and
+dispatch dates. The rows of \texttt{r(J)} include derivatives of both
+the risks within types and the posterior weights. The off-diagonal
+entry of \texttt{r(V)} gives the covariance of the three- and
+eight-month risks. Restoring a saved final fit suffices for these
+calculations.
+
+The last call selects the 1,588 accounts still open, undispatched
 and uninvited immediately before month 2. Eight months later, the
 two-type model predicts 29.16 cancellations per 100 accounts under immediate
 invitation and 18.51 under deferral. The paired difference is 10.65 per

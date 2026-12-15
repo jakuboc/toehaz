@@ -30,7 +30,7 @@ which toehazmargins
 
 Check that `which` reports `mlad` 1.3.4 or later and `toehaz` 0.8.3 or later. If `mlad` 1.3.4 is already installed, you only need to update `toehaz`.
 
-For offline installation, extract the [mlad 1.3.4 ZIP](https://github.com/jakuboc/mlad/archive/refs/tags/v1.3.4.zip) and the [toehaz 0.8.3 ZIP](https://github.com/jakuboc/toehaz/archive/refs/tags/v0.8.3.zip). In each `net install` command, replace the URL with the local directory containing the corresponding `.pkg` file.
+For offline installation, extract the [mlad 1.3.4 ZIP](https://github.com/jakuboc/mlad/archive/refs/tags/v1.3.4.zip) and the [toehaz 0.8.3 ZIP](https://github.com/jakuboc/toehaz/archive/refs/tags/v0.8.3-prediction-fix.zip). In each `net install` command, replace the URL with the local directory containing the corresponding `.pkg` file.
 
 ## Rotterdam welfare spells
 
@@ -112,6 +112,8 @@ toehazmargins, outcome(1) competing(2) landmark(2) horizons(3 8) per(100)
 The two forecasts have different starting groups. Over eight months the model predicts 21.253 cancellations per 100 open accounts and 44.787 dispatches per 100 open accounts still awaiting dispatch. For accounts awaiting an invitation, both forecasts integrate over possible invitation dates. A future dispatch rules out a later invitation. Neither forecast uses the actual future dates.
 
 To allow invitations after dispatch in a model where both orders are possible, omit `closeon(3=1)`. The forecast then integrates over both event orders. Use `statistic(survival)` to ask what fraction of accounts remain free of all declared endpoints. The same fitted clocks and closure rules apply.
+
+For a risk curve, request all horizons in one call. This lets `toehazmargins` share work across horizons and report their joint covariance. On larger samples with two pending events and one endpoint, the command can use JAX on the CPU to calculate risks and their derivatives together. The first call can take longer while JAX compiles the calculation. You can use this with an existing saved fit.
 
 Ordinary predictions include events observed at the landmark. The intervention arms share the eligible population and history immediately before the landmark. See `help toehazmargins` for the same-day convention, supported event structures, and paired confidence intervals. [Runnable example](toehaz_intervention_example.do)
 

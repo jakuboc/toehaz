@@ -176,6 +176,33 @@ class _Rate:
         return result
 
 
+def _score_map(rate):
+    """Reuse the active log-rate coefficients across forecast horizons."""
+    n, cells, p = rate.shape
+    offset = np.arange(n * cells).reshape(n, cells, 1, 1) * p
+    labels = offset + rate.features[:, None]
+    # Code zero is a constant. Each nonzero term takes the score of its
+    # own rate segment, including repeated uses of the same coefficient.
+    active = np.broadcast_to(rate.features[:, None] != 0, labels.shape)
+    term = np.flatnonzero(active)
+    bins = labels.ravel()[term]
+    source = term // labels.shape[-1]
+
+    def pull(score):
+        return np.bincount(
+            bins, score.ravel()[source], minlength=n * cells * p
+        ).reshape(rate.shape)
+
+    return pull
+
+
+def _score_maps(rates, cells, count):
+    # Bound stored indices on unusually dense calendars or many types.
+    if count == 1 or cells * sum(r.features.size for r in rates) > 2**20:
+        return [r.pull for r in rates]
+    return [_score_map(r) for r in rates]
+
+
 def _later(values):
     """Sum strictly later interval contributions without subtracting tails."""
     result = np.zeros_like(values)
